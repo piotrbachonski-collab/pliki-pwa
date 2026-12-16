@@ -5,6 +5,7 @@ Aplikacja w czystym HTML/CSS/JS (bez kompilacji). Działa w Chrome na ChromeOS, 
 ## Funkcje
 - Przeglądanie folderów z dysku (File System Access API) – „Miejsca” są zapamiętywane
 - Widok listy i siatki (miniatury zdjęć), sortowanie, wyszukiwanie w folderze
+- **Widok dwupanelowy** (Ctrl+D): dwa niezależne foldery obok siebie, kopiowanie (F5) i przenoszenie (F6) między panelami, przeciąganie z panelu do panelu
 - Podgląd: obrazy, PDF, wideo, audio, tekst/kod – z edycją i zapisem plików tekstowych
 - Nowy folder, nowy plik, kopiuj/wytnij/wklej, zmiana nazwy, usuwanie, pobieranie
 - Przeciąganie plików z innych aplikacji i przenoszenie do folderów metodą „przeciągnij i upuść”
@@ -31,6 +32,10 @@ Aplikacja w czystym HTML/CSS/JS (bez kompilacji). Działa w Chrome na ChromeOS, 
 | Ctrl+Shift+N | Nowy folder |
 | Ctrl+F | Szukaj |
 | Ctrl+P | Panel podglądu |
+| Ctrl+D | Widok dwupanelowy włącz/wyłącz |
+| Tab | Przełącz aktywny panel |
+| F5 / F6 | Kopiuj / przenieś do drugiego panelu |
+| Przeciągnij do drugiego panelu | Kopiuj (z Shift – przenieś) |
 | Ctrl+S | Zapisz edytowany plik |
 
 ## Uruchomienie

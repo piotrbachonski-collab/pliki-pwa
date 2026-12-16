@@ -45,25 +45,10 @@
     </aside>
 
     <main class="main">
-      <header class="toolbar">
+      <div class="actions" id="actions">
         <button class="icon-btn only-narrow" id="menuBtn" title="Menu" aria-label="Menu">
           <svg viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
         </button>
-        <button class="icon-btn" id="upBtn" title="W górę (Alt+↑)" aria-label="W górę">
-          <svg viewBox="0 0 24 24"><path d="M4 12l1.4 1.4L11 7.8V20h2V7.8l5.6 5.6L20 12l-8-8z"/></svg>
-        </button>
-        <ol class="crumbs" id="crumbs"></ol>
-        <div class="search">
-          <svg viewBox="0 0 24 24"><path d="M15.5 14h-.8l-.3-.3A6.5 6.5 0 1 0 14 15.5l.3.3v.8l5 5 1.5-1.5-5-5zm-6 0a4.5 4.5 0 1 1 0-9 4.5 4.5 0 0 1 0 9z"/></svg>
-          <input id="search" type="search" placeholder="Szukaj (Ctrl+F)" aria-label="Szukaj w folderze">
-        </div>
-        <button class="icon-btn" id="viewBtn" title="Zmień widok" aria-label="Zmień widok"></button>
-        <button class="icon-btn" id="previewBtn" title="Panel podglądu (Ctrl+P)" aria-label="Panel podglądu">
-          <svg viewBox="0 0 24 24"><path d="M19 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2zm0 16h-5V5h5v14z"/></svg>
-        </button>
-      </header>
-
-      <div class="actions" id="actions">
         <button data-act="newFolder" title="Ctrl+Shift+N">Nowy folder</button>
         <button data-act="upload">Prześlij</button>
         <span class="sep"></span>
@@ -73,12 +58,50 @@
         <button data-act="rename" data-need="one" title="F2">Zmień nazwę</button>
         <button data-act="delete" data-need="1" title="Delete">Usuń</button>
         <button data-act="download" data-need="files">Pobierz</button>
+        <span class="sep dual-only"></span>
+        <button data-act="copyTo" data-need="dual" class="dual-only" title="F5"></button>
+        <button data-act="moveTo" data-need="dual" class="dual-only" title="F6"></button>
         <span class="sep"></span>
         <button data-act="toGoogle" data-need="convertible" class="g">Otwórz w Google</button>
+        <span class="spacer"></span>
+        <button class="icon-btn" id="dualBtn" title="Widok dwupanelowy (Ctrl+D)" aria-label="Widok dwupanelowy">
+          <svg viewBox="0 0 24 24"><path d="M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5zm2 0v14h6V5H5zm8 0v14h6V5h-6z"/></svg>
+        </button>
+        <button class="icon-btn" id="viewBtn" title="Zmień widok" aria-label="Zmień widok"></button>
+        <button class="icon-btn" id="previewBtn" title="Panel podglądu (Ctrl+P)" aria-label="Panel podglądu">
+          <svg viewBox="0 0 24 24"><path d="M19 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2zm0 16h-5V5h5v14z"/></svg>
+        </button>
       </div>
 
       <div class="content">
-        <section class="files" id="files" tabindex="0" aria-label="Lista plików"></section>
+        <div class="panes" id="panes">
+        <section class="pane" data-pane="0" aria-label="Panel 1">
+          <header class="pane-head">
+            <button class="icon-btn up" title="W górę (Alt+↑)" aria-label="W górę">
+              <svg viewBox="0 0 24 24"><path d="M4 12l1.4 1.4L11 7.8V20h2V7.8l5.6 5.6L20 12l-8-8z"/></svg>
+            </button>
+            <ol class="crumbs"></ol>
+            <div class="search">
+              <svg viewBox="0 0 24 24"><path d="M15.5 14h-.8l-.3-.3A6.5 6.5 0 1 0 14 15.5l.3.3v.8l5 5 1.5-1.5-5-5zm-6 0a4.5 4.5 0 1 1 0-9 4.5 4.5 0 0 1 0 9z"/></svg>
+              <input type="search" placeholder="Szukaj (Ctrl+F)" aria-label="Szukaj w folderze">
+            </div>
+          </header>
+          <div class="files" tabindex="0" aria-label="Lista plików"></div>
+        </section>
+        <section class="pane" data-pane="1" aria-label="Panel 2">
+          <header class="pane-head">
+            <button class="icon-btn up" title="W górę (Alt+↑)" aria-label="W górę">
+              <svg viewBox="0 0 24 24"><path d="M4 12l1.4 1.4L11 7.8V20h2V7.8l5.6 5.6L20 12l-8-8z"/></svg>
+            </button>
+            <ol class="crumbs"></ol>
+            <div class="search">
+              <svg viewBox="0 0 24 24"><path d="M15.5 14h-.8l-.3-.3A6.5 6.5 0 1 0 14 15.5l.3.3v.8l5 5 1.5-1.5-5-5zm-6 0a4.5 4.5 0 1 1 0-9 4.5 4.5 0 0 1 0 9z"/></svg>
+              <input type="search" placeholder="Szukaj (Ctrl+F)" aria-label="Szukaj w folderze">
+            </div>
+          </header>
+          <div class="files" tabindex="0" aria-label="Lista plików"></div>
+        </section>
+        </div>
         <aside class="preview" id="preview" aria-label="Podgląd"></aside>
       </div>
 
@@ -89,7 +112,7 @@
   <div class="menu" id="menu" role="menu" hidden></div>
   <dialog id="dlg"></dialog>
   <div class="toasts" id="toasts" aria-live="polite"></div>
-  <div class="drop-hint" id="dropHint" hidden>Upuść, aby skopiować do tego folderu</div>
+  <div class="drop-hint" id="dropHint" hidden>Upuść, aby skopiować</div>
   <input type="file" id="uploadInput" multiple hidden>
 
   <script src="app.js" type="module"></script>

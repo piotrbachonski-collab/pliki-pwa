@@ -100,27 +100,537 @@ const fmtDate = (t) => {
   return d.toLocaleDateString('pl-PL', { day: 'numeric', month: 'short', year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric' });
 };
 
+
 /* ============================================================
-   Stan
+   Stan: ustawienia wspólne + dwa niezależne panele
    ============================================================ */
 const state = {
   roots: [],          // [{id, name, handle, temp?}]
-  rootId: null,
-  stack: [],          // ścieżka: [{name, handle}]
-  entries: [],        // zawartość bieżącego folderu
-  sel: new Set(),     // nazwy zaznaczonych
-  anchor: null,       // do zaznaczania z Shift
   view: localStorage.getItem('view') || 'list',
   sortKey: localStorage.getItem('sortKey') || 'name',
   sortDir: +(localStorage.getItem('sortDir') || 1),
-  filter: '',
   clip: null,         // {mode:'copy'|'cut', src: dirHandle, items:[handle]}
   preview: localStorage.getItem('preview') !== '0',
-  focus: null,        // nazwa elementu w podglądzie
+  dual: localStorage.getItem('dual') === '1',
+  active: 0,          // indeks aktywnego panelu
+  drag: null,         // {pane, names} podczas przeciągania z aplikacji
 };
-const cwd = () => state.stack.at(-1)?.handle || null;
-const byName = (n) => state.entries.find((e) => e.name === n);
-const selected = () => state.entries.filter((e) => state.sel.has(e.name));
+
+const panes = [0, 1].map((i) => {
+  const root = document.querySelector(`.pane[data-pane="${i}"]`);
+  return {
+    i, root,
+    files: $('.files', root), crumbs: $('.crumbs', root), search: $('input', root), up: $('.up', root),
+    rootId: null,
+    stack: [],        // ścieżka: [{name, handle}]
+    entries: [],      // zawartość bieżącego folderu
+    sel: new Set(),   // nazwy zaznaczonych
+    anchor: null,     // do zaznaczania z Shift
+    filter: '',
+    focus: null,      // element w podglądzie
+    seq: 0,
+    thumbs: [],
+  };
+});
+const P = () => panes[state.active];
+const other = () => panes[1 - state.active];
+const shown = () => (state.dual ? panes : [panes[0]]);
+const cwd = (p = P()) => p.stack.at(-1)?.handle || null;
+const byName = (n, p = P()) => p.entries.find((e) => e.name === n);
+const selected = (p = P()) => p.entries.filter((e) => p.sel.has(e.name));
+
+async function busy(label, fn) {
+  $('#status').textContent = label + '…';
+  try { return await fn(); }
+  catch (e) { console.error(e); toast(e.message || String(e)); }
+  finally { updateUi(); }
+}
+
+// Przeładuj każdy widoczny panel, który pokazuje dany folder
+async function reloadDir(dir, select) {
+  for (const p of shown()) {
+    const c = cwd(p);
+    if (c && (c === dir || (await c.isSameEntry(dir)))) await loadDir(p, p === P() ? select : undefined);
+  }
+}
+
+// Kopiowanie / przenoszenie listy elementów między folderami
+async function transfer(handles, srcDir, destDir, mode) {
+  const names = await namesIn(destDir);
+  const same = await srcDir.isSameEntry(destDir);
+  const out = [];
+  for (const h of handles) {
+    if (mode === 'move' && same) continue;
+    const n = uniqueName(names, h.name);
+    names.add(n);
+    if (mode === 'move') await moveEntry(h, srcDir, destDir, n);
+    else await copyEntry(h, destDir, n);
+    out.push(n);
+  }
+  return out;
+}
+
+async function transferToOther(mode) {
+  const p = P(), q = other();
+  const items = selected(p), src = cwd(p), dest = cwd(q);
+  if (!state.dual || !items.length || !src || !dest) return;
+  await busy(mode === 'move' ? 'Przenoszenie' : 'Kopiowanie', async () => {
+    const added = await transfer(items.map((e) => e.handle), src, dest, mode);
+    await loadDir(q, added);
+    await loadDir(p, mode === 'move' ? [] : undefined);
+    if (added.length) toast(`${mode === 'move' ? 'Przeniesiono' : 'Skopiowano'} do „${q.stack.at(-1).name}”: ${added.length}`);
+    else toast('Ten sam folder w obu panelach – nic nie przeniesiono');
+  });
+}
+
+const actions = {
+  async newFolder() {
+    const dir = cwd(); if (!dir) return;
+    const r = await ask({ title: 'Nowy folder', label: 'Nazwa', value: uniqueName(await namesIn(dir), 'Nowy folder'), ok: 'Utwórz' });
+    if (!r) return;
+    if (badName(r.value)) return toast('Nieprawidłowa nazwa');
+    await busy('Tworzenie folderu', async () => {
+      if ((await namesIn(dir)).has(r.value)) throw new Error('Element o tej nazwie już istnieje');
+      await dir.getDirectoryHandle(r.value, { create: true });
+      await reloadDir(dir, [r.value]);
+    });
+  },
+  async newText() {
+    const dir = cwd(); if (!dir) return;
+    const value = uniqueName(await namesIn(dir), 'Nowy dokument.txt');
+    const r = await ask({ title: 'Nowy plik tekstowy', label: 'Nazwa', value, ok: 'Utwórz', select: [0, value.lastIndexOf('.')] });
+    if (!r) return;
+    if (badName(r.value)) return toast('Nieprawidłowa nazwa');
+    await busy('Tworzenie pliku', async () => {
+      if ((await namesIn(dir)).has(r.value)) throw new Error('Element o tej nazwie już istnieje');
+      await writeFile(dir, r.value, '');
+      await reloadDir(dir, [r.value]);
+      openPreview(r.value, true);
+    });
+  },
+  upload() { if (cwd()) $('#uploadInput').click(); },
+  copy() { setClip('copy'); },
+  cut() { setClip('cut'); },
+  async paste() {
+    const dir = cwd(), clip = state.clip;
+    if (!dir || !clip) return;
+    await busy(clip.mode === 'cut' ? 'Przenoszenie' : 'Kopiowanie', async () => {
+      const added = await transfer(clip.items, clip.src, dir, clip.mode === 'cut' ? 'move' : 'copy');
+      const src = clip.src;
+      if (clip.mode === 'cut') state.clip = null;
+      await reloadDir(dir, added);
+      if (clip.mode === 'cut') await reloadDir(src);
+      if (added.length) toast(`${clip.mode === 'cut' ? 'Przeniesiono' : 'Skopiowano'}: ${added.length}`);
+    });
+  },
+  copyTo() { return transferToOther('copy'); },
+  moveTo() { return transferToOther('move'); },
+  async rename() {
+    const [e] = selected(); if (!e) return;
+    const dot = e.isDir ? -1 : e.name.lastIndexOf('.');
+    const r = await ask({ title: 'Zmień nazwę', label: 'Nowa nazwa', value: e.name, ok: 'Zmień', select: [0, dot > 0 ? dot : e.name.length] });
+    if (!r || r.value === e.name) return;
+    if (badName(r.value)) return toast('Nieprawidłowa nazwa');
+    const dir = cwd();
+    await busy('Zmiana nazwy', async () => {
+      if ((await namesIn(dir)).has(r.value)) throw new Error('Element o tej nazwie już istnieje');
+      let done = false;
+      if (typeof e.handle.move === 'function') { try { await e.handle.move(r.value); done = true; } catch { /* fallback */ } }
+      if (!done) { await copyEntry(e.handle, dir, r.value); await dir.removeEntry(e.name, { recursive: true }); }
+      await reloadDir(dir, [r.value]);
+    });
+  },
+  async delete() {
+    const items = selected(); if (!items.length) return;
+    const what = items.length === 1 ? `„${items[0].name}”` : `${items.length} elementy`;
+    const r = await ask({ title: 'Usunąć na stałe?', text: `${what} zostanie trwale usunięte z dysku. Tej operacji nie można cofnąć.`, input: false, ok: 'Usuń', danger: true });
+    if (!r) return;
+    const dir = cwd();
+    await busy('Usuwanie', async () => {
+      for (const e of items) await dir.removeEntry(e.name, { recursive: true });
+      await reloadDir(dir, []);
+      if (state.dual) await loadDir(other()); // drugi panel mógł być wewnątrz usuniętego folderu
+      toast(`Usunięto: ${items.length}`);
+    });
+  },
+  async download() {
+    for (const e of selected().filter((x) => !x.isDir)) {
+      const url = URL.createObjectURL(await e.handle.getFile());
+      const a = Object.assign(document.createElement('a'), { href: url, download: e.name });
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    }
+  },
+  toGoogle() { const [e] = selected(); if (e) Google.convert(e); },
+  selectAll() { const p = P(); visible(p).forEach((e) => p.sel.add(e.name)); refreshSel(p); },
+  up(p = P()) { if (p.stack.length > 1) { const from = p.stack.pop().name; loadDir(p, [from]); } },
+};
+
+function setClip(mode) {
+  const items = selected(); if (!items.length) return;
+  state.clip = { mode, src: cwd(), items: items.map((e) => e.handle) };
+  toast(`${mode === 'cut' ? 'Wycięto' : 'Skopiowano'} do schowka: ${items.length}`);
+  shown().forEach(renderPane);
+  updateUi();
+}
+
+/* ============================================================
+   Panele: aktywny panel i tryb dwupanelowy
+   ============================================================ */
+function setActive(i) {
+  if (state.active === i || (i === 1 && !state.dual)) return;
+  state.active = i;
+  panes.forEach((p) => p.root.classList.toggle('active', p.i === i));
+  renderRoots();
+  updateUi();
+  renderPreview();
+}
+
+async function toggleDual() {
+  state.dual = !state.dual;
+  localStorage.setItem('dual', state.dual ? '1' : '0');
+  if (state.dual) {
+    // Przy włączaniu ukryj podgląd (więcej miejsca), a drugi panel otwórz w tym samym folderze
+    state.previewBeforeDual = state.preview;
+    state.preview = false;
+    const a = panes[0], b = panes[1];
+    if (!cwd(b) && cwd(a)) { b.rootId = a.rootId; b.stack = [...a.stack]; }
+    renderAll();
+    if (cwd(b)) await loadDir(b);
+    setActive(1);
+    b.files.focus();
+  } else {
+    if (state.previewBeforeDual !== undefined) state.preview = state.previewBeforeDual;
+    if (state.active === 1) setActive(0);
+    state.active = 0;
+    renderAll();
+    renderPreview();
+  }
+}
+
+/* ============================================================
+   Miejsca (foldery główne)
+   ============================================================ */
+async function loadRoots() {
+  state.roots = (await idb.get('roots')) || [];
+  if (DEMO && navigator.storage?.getDirectory) {
+    state.roots.unshift({ id: 'opfs', name: 'Pamięć aplikacji', handle: await navigator.storage.getDirectory(), temp: true });
+  }
+}
+const saveRoots = () => idb.set('roots', state.roots.filter((r) => !r.temp).map(({ id, name, handle }) => ({ id, name, handle })));
+
+async function addRoot() {
+  if (!('showDirectoryPicker' in window)) return toast('Ta przeglądarka nie obsługuje dostępu do folderów. Użyj Chrome na Chromebooku.');
+  let h;
+  try { h = await window.showDirectoryPicker({ id: 'pliki', mode: 'readwrite' }); }
+  catch (e) { if (e.name !== 'AbortError') toast('Nie można otworzyć folderu: ' + e.message); return; }
+  for (const r of state.roots) if (await r.handle.isSameEntry(h)) return openRoot(r.id);
+  const r = { id: String(Date.now()), name: h.name, handle: h };
+  state.roots.push(r);
+  await saveRoots();
+  openRoot(r.id);
+}
+async function removeRoot(id) {
+  state.roots = state.roots.filter((r) => r.id !== id);
+  await saveRoots();
+  for (const p of panes) if (p.rootId === id) { p.rootId = null; p.stack = []; p.entries = []; p.sel.clear(); p.focus = null; }
+  renderAll();
+  renderPreview();
+}
+async function verify(h) {
+  const o = { mode: 'readwrite' };
+  if (!h.queryPermission || (await h.queryPermission(o)) === 'granted') return true;
+  return (await h.requestPermission(o)) === 'granted';
+}
+async function openRoot(id, p = P()) {
+  const r = state.roots.find((x) => x.id === id); if (!r) return;
+  try { if (!(await verify(r.handle))) return toast('Bez zgody na dostęp nie można otworzyć folderu'); }
+  catch (e) { return toast('Folder jest niedostępny: ' + e.message); }
+  p.rootId = id;
+  p.stack = [{ name: r.name, handle: r.handle }];
+  p.filter = ''; p.search.value = ''; p.focus = null;
+  localStorage.setItem(p.i ? 'lastRoot1' : 'lastRoot', id);
+  $('#sidebar').classList.remove('open');
+  renderRoots();
+  await loadDir(p, []);
+}
+
+/* ============================================================
+   Wczytywanie folderu
+   ============================================================ */
+// select: tablica nazw do zaznaczenia; brak = zachowaj dotychczasowe zaznaczenie
+async function loadDir(p = P(), select) {
+  const dir = cwd(p);
+  const seq = ++p.seq;
+  if (!dir) { p.entries = []; renderPane(p); updateUi(); return; }
+  const handles = [];
+  try { for await (const h of dir.values()) handles.push(h); }
+  catch (e) {
+    // Folder mógł zostać usunięty lub przeniesiony (np. z drugiego panelu) – wróć do miejsca głównego
+    if (p.stack.length > 1) { p.stack = p.stack.slice(0, 1); return loadDir(p, []); }
+    toast('Nie można odczytać folderu: ' + e.message);
+  }
+  const entries = await Promise.all(handles.map(async (h) => {
+    const e = { name: h.name, handle: h, isDir: h.kind === 'directory', kind: h.kind === 'directory' ? 'folder' : kindOf(h.name), size: null, mtime: null, type: '' };
+    if (!e.isDir) { try { const f = await h.getFile(); e.size = f.size; e.mtime = f.lastModified; e.type = f.type; } catch { /* plik niedostępny */ } }
+    return e;
+  }));
+  if (seq !== p.seq) return;
+  p.entries = entries;
+  const want = select ?? [...p.sel];
+  p.sel = new Set(want.filter((n) => byName(n, p)));
+  if (select) p.anchor = select[0] || null;
+  if (!p.focus || !p.sel.has(p.focus)) p.focus = [...p.sel][0] || null;
+  renderPane(p);
+  updateUi();
+  if (p === P()) renderPreview();
+  if (select?.[0]) p.files.querySelector(`[data-name="${CSS.escape(select[0])}"]`)?.scrollIntoView({ block: 'nearest' });
+}
+
+function visible(p = P()) {
+  const q = p.filter.toLowerCase();
+  const list = q ? p.entries.filter((e) => e.name.toLowerCase().includes(q)) : [...p.entries];
+  const { sortKey: k, sortDir: d } = state;
+  const coll = new Intl.Collator('pl', { numeric: true, sensitivity: 'base' });
+  list.sort((a, b) => {
+    if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+    let r = 0;
+    if (k === 'size') r = (a.size ?? -1) - (b.size ?? -1);
+    else if (k === 'mtime') r = (a.mtime ?? 0) - (b.mtime ?? 0);
+    else if (k === 'type') r = coll.compare(KIND[a.kind].t, KIND[b.kind].t);
+    return (r || coll.compare(a.name, b.name)) * (k === 'name' || r ? d : 1);
+  });
+  return list;
+}
+
+/* ============================================================
+   Renderowanie
+   ============================================================ */
+function renderAll() {
+  const app = $('#app');
+  app.classList.toggle('dual', state.dual);
+  panes.forEach((p) => p.root.classList.toggle('active', p.i === state.active));
+  renderRoots();
+  renderGoogleSide();
+  $('#viewBtn').innerHTML = state.view === 'list'
+    ? '<svg viewBox="0 0 24 24"><path d="M3 3h8v8H3zm10 0h8v8h-8zM3 13h8v8H3zm10 0h8v8h-8z"/></svg>'
+    : '<svg viewBox="0 0 24 24"><path d="M3 5h18v2H3zm0 6h18v2H3zm0 6h18v2H3z"/></svg>';
+  $('#viewBtn').title = state.view === 'list' ? 'Widok siatki' : 'Widok listy';
+  $('#dualBtn').classList.toggle('on', state.dual);
+  $('#dualBtn').title = state.dual ? 'Jeden panel (Ctrl+D)' : 'Widok dwupanelowy (Ctrl+D)';
+  $('#previewBtn').classList.toggle('on', state.preview);
+  $('#preview').classList.toggle('off', !state.preview);
+  shown().forEach(renderPane);
+  updateUi();
+}
+
+function renderPane(p) {
+  const files = p.files;
+  files.className = 'files ' + state.view;
+  p.thumbs.forEach(URL.revokeObjectURL);
+  p.thumbs = [];
+  p.crumbs.innerHTML = p.stack.map((s, i) => `<li><button data-crumb="${i}" title="${esc(s.name)}">${esc(s.name)}</button></li>`).join('');
+  p.up.disabled = p.stack.length < 2;
+
+  if (!cwd(p)) { files.innerHTML = welcomeHtml(p); return; }
+  const list = visible(p);
+  const cut = state.clip?.mode === 'cut' && state.clip.src === cwd(p) ? new Set(state.clip.items.map((h) => h.name)) : null;
+  const cls = (e) => (p.sel.has(e.name) ? ' sel' : '') + (cut?.has(e.name) ? ' cut' : '');
+
+  if (!list.length) {
+    files.innerHTML = `<div class="empty">${icon('folder', 72)}<p>${p.filter ? 'Brak wyników dla „' + esc(p.filter) + '”' : 'Ten folder jest pusty'}</p><small>Przeciągnij tu pliki albo użyj przycisku „Nowy”</small></div>`;
+  } else if (state.view === 'list') {
+    const h = (key, label, c = '') => `<button data-sort="${key}" class="${c} ${state.sortKey === key ? 'sorted' : ''}" data-arrow="${state.sortDir > 0 ? '↑' : '↓'}">${label}</button>`;
+    files.innerHTML = `<div class="row head">${h('name', 'Nazwa')}${h('size', 'Rozmiar')}${h('type', 'Typ', 'type')}${h('mtime', 'Zmodyfikowano', 'date')}</div>` +
+      list.map((e) => `<div class="row${cls(e)}" data-name="${esc(e.name)}" draggable="true">
+        <div class="name">${icon(e.kind)}<span title="${esc(e.name)}">${esc(e.name)}</span></div>
+        <div class="meta">${e.isDir ? '—' : fmtSize(e.size)}</div>
+        <div class="meta type">${KIND[e.kind].t}</div>
+        <div class="meta date">${fmtDate(e.mtime)}</div></div>`).join('');
+  } else {
+    files.innerHTML = '<div class="grid-wrap">' + list.map((e) => `<div class="tile${cls(e)}" data-name="${esc(e.name)}" draggable="true">
+        <div class="thumb">${icon(e.kind, 56)}</div>
+        <div class="tname">${icon(e.kind, 18)}<span title="${esc(e.name)}">${esc(e.name)}</span></div></div>`).join('') + '</div>';
+    loadThumbs(p, list.filter((e) => e.kind === 'image' && e.size < 20e6).slice(0, 300));
+  }
+}
+
+async function loadThumbs(p, list) {
+  const seq = p.seq;
+  for (const e of list) {
+    if (seq !== p.seq || state.view !== 'grid') return;
+    const el = p.files.querySelector(`.tile[data-name="${CSS.escape(e.name)}"] .thumb`);
+    if (!el) continue;
+    try {
+      const url = URL.createObjectURL(await e.handle.getFile());
+      p.thumbs.push(url);
+      el.innerHTML = `<img src="${url}" alt="" loading="lazy">`;
+    } catch { /* pomiń */ }
+  }
+}
+
+function welcomeHtml(p) {
+  const supported = 'showDirectoryPicker' in window;
+  const roots = state.roots.length
+    ? `<div class="roots">${state.roots.map((r) => `<button class="btn" data-welcome-root="${r.id}">${esc(r.name)}</button>`).join('')}</div>` : '';
+  if (p.i === 1) {
+    return `<div class="welcome"><p>Wybierz miejsce dla tego panelu:</p>${roots}<div class="cta"><button class="btn primary" data-welcome="add">Dodaj folder…</button></div></div>`;
+  }
+  return `<div class="welcome">
+    <img class="big" src="icons/icon.svg" alt="">
+    <h1>Witaj w Plikach</h1>
+    ${supported
+      ? `<p>Dodaj folder z Chromebooka (np. „Pobrane” albo podfolder „Moje pliki”),<br>aby przeglądać, porządkować i edytować pliki.</p>
+         <div class="cta"><button class="btn primary" data-welcome="add">Dodaj folder</button></div>${roots}`
+      : `<p><b>Ta przeglądarka nie obsługuje dostępu do plików.</b><br>Otwórz aplikację w Chrome na Chromebooku lub komputerze.</p>`}
+    <p style="margin-top:28px">Dokumenty Google możesz tworzyć od razu z panelu bocznego.</p>
+  </div>`;
+}
+
+function renderRoots() {
+  const activeRoot = P().rootId;
+  $('#roots').innerHTML = state.roots.map((r) => `<li><div class="nav-item ${r.id === activeRoot ? 'active' : ''}" role="button" tabindex="0" data-root="${r.id}">
+      ${icon('folder', 20)}<span class="label" title="${esc(r.name)}">${esc(r.name)}</span>
+      ${r.temp ? '' : `<button class="x" data-unroot="${r.id}" title="Usuń z listy (pliki zostaną)" aria-label="Usuń z listy">✕</button>`}
+    </div></li>`).join('');
+}
+
+// Odśwież tylko zaznaczenie (bez przebudowy listy – inaczej psuje się podwójne kliknięcie)
+function refreshSel(p = P()) {
+  p.files.querySelectorAll('[data-name]').forEach((el) => el.classList.toggle('sel', p.sel.has(el.dataset.name)));
+  updateUi();
+}
+
+function updateUi() {
+  const p = P();
+  const sel = selected(p);
+  const one = sel.length === 1;
+  const has = !!cwd(p);
+  const stacked = matchMedia('(max-width: 820px)').matches;
+  const arrow = state.active === 0 ? (stacked ? '↓' : '→') : (stacked ? '↑' : '←');
+  $('[data-act="copyTo"]').textContent = state.active === 0 ? `Kopiuj ${arrow}` : `${arrow} Kopiuj`;
+  $('[data-act="moveTo"]').textContent = state.active === 0 ? `Przenieś ${arrow}` : `${arrow} Przenieś`;
+  $('[data-act="copyTo"]').title = 'Kopiuj do drugiego panelu (F5)';
+  $('[data-act="moveTo"]').title = 'Przenieś do drugiego panelu (F6)';
+  document.querySelectorAll('#actions button[data-act]').forEach((b) => {
+    const need = b.dataset.need;
+    let ok = has;
+    if (need === '1') ok = has && sel.length > 0;
+    if (need === 'one') ok = has && one;
+    if (need === 'files') ok = has && sel.some((e) => !e.isDir);
+    if (need === 'convertible') ok = has && one && !!Google.targetFor(sel[0]);
+    if (need === 'dual') ok = has && state.dual && sel.length > 0 && !!cwd(other());
+    if (b.dataset.act === 'paste') ok = has && !!state.clip;
+    b.disabled = !ok;
+  });
+  const total = sel.reduce((s, e) => s + (e.size || 0), 0);
+  const where = state.dual ? `<span>Panel ${state.active === 0 ? 'lewy' : 'prawy'}</span>` : '';
+  $('#status').innerHTML = has
+    ? `${where}<span>${visible(p).length} elem.</span>${sel.length ? `<span>Zaznaczono: ${sel.length}${total ? ' · ' + fmtSize(total) : ''}</span>` : ''}${state.clip ? `<span class="clip">Schowek: ${state.clip.items.length} (${state.clip.mode === 'cut' ? 'wycięte' : 'skopiowane'})</span>` : ''}`
+    : `${where}<span>Nie wybrano folderu</span>`;
+}
+
+/* ============================================================
+   Podgląd (dla aktywnego panelu)
+   ============================================================ */
+let previewUrl = null, previewSeq = 0;
+function openPreview(name, edit = false) {
+  P().focus = name;
+  if (!state.preview) { state.preview = true; localStorage.setItem('preview', '1'); renderAll(); }
+  renderPreview(edit);
+}
+async function renderPreview(edit = false) {
+  const pv = $('#preview');
+  if (!state.preview) return;
+  const seq = ++previewSeq;
+  if (previewUrl) { URL.revokeObjectURL(previewUrl); previewUrl = null; }
+  const p = P();
+  const e = p.focus && byName(p.focus, p);
+  if (!e) {
+    const n = p.sel.size;
+    pv.innerHTML = `<div class="empty" style="padding:40px 10px">${n > 1 ? `Zaznaczono ${n} elementy` : 'Wybierz plik, aby zobaczyć podgląd'}</div>`;
+    return;
+  }
+  if (e.isDir) {
+    let count = 0;
+    try { for await (const _ of e.handle.keys()) count++; } catch { /* */ }
+    if (seq !== previewSeq) return;
+    pv.innerHTML = `<div class="pv-media">${icon('folder', 72, 'big')}</div><h3>${esc(e.name)}</h3>
+      <dl><dt>Typ</dt><dd>Folder</dd><dt>Zawartość</dt><dd>${count} elem.</dd></dl>
+      <div class="pv-actions"><button class="btn primary" data-pv="open">Otwórz</button></div>`;
+    return;
+  }
+  let file;
+  try { file = await e.handle.getFile(); } catch (err) { pv.innerHTML = `<p class="hint">Nie można odczytać pliku: ${esc(err.message)}</p>`; return; }
+  if (seq !== previewSeq) return;
+  const url = (previewUrl = URL.createObjectURL(file));
+  let media = `<div class="pv-media">${icon(e.kind, 72, 'big')}</div>`;
+  let body = '';
+  if (e.kind === 'image') media = `<div class="pv-media"><img src="${url}" alt=""></div>`;
+  else if (e.kind === 'video') media = `<div class="pv-media"><video src="${url}" controls></video></div>`;
+  else if (e.kind === 'audio') media = `<div class="pv-media"><audio src="${url}" controls></audio></div>`;
+  else if (e.kind === 'pdf') media = `<div class="pv-media"><iframe src="${url}" title="Podgląd PDF"></iframe></div>`;
+  else if (KIND[e.kind].g) {
+    const gurl = await readShortcut(file);
+    body = gurl ? `<p class="hint">Skrót do pliku na Dysku Google.</p>` : `<p class="hint">Nie znaleziono adresu w skrócie.</p>`;
+  } else if (isText(e) && file.size < 2e6) {
+    const text = await file.text();
+    if (seq !== previewSeq) return;
+    body = edit
+      ? `<textarea id="pvEdit" spellcheck="false">${esc(text)}</textarea><div class="pv-actions"><button class="btn primary" data-pv="save">Zapisz (Ctrl+S)</button><button class="btn" data-pv="cancel">Anuluj</button></div>`
+      : `<pre>${esc(text.slice(0, 200000)) || '<span class="hint">(plik jest pusty)</span>'}</pre>`;
+  }
+  const target = Google.targetFor(e);
+  pv.innerHTML = `${media}<h3>${esc(e.name)}</h3>
+    <dl><dt>Typ</dt><dd>${KIND[e.kind].t}${extOf(e.name) ? ` <span class="hint">(.${esc(extOf(e.name))})</span>` : ''}</dd>
+      <dt>Rozmiar</dt><dd>${fmtSize(file.size)}</dd><dt>Zmieniono</dt><dd>${new Date(file.lastModified).toLocaleString('pl-PL')}</dd></dl>
+    <div class="pv-actions">
+      ${KIND[e.kind].g ? '<button class="btn primary" data-pv="gopen">Otwórz w Google</button>' : '<button class="btn primary" data-pv="tab">Otwórz w nowej karcie</button>'}
+      ${isText(e) && !edit && file.size < 2e6 ? '<button class="btn" data-pv="edit">Edytuj</button>' : ''}
+      <button class="btn" data-pv="download">Pobierz</button>
+      ${target ? `<button class="btn" data-pv="convert">Otwórz jako ${esc(Google.types[target].short)}</button>` : ''}
+    </div>${body}`;
+  if (edit) $('#pvEdit')?.focus();
+}
+
+async function readShortcut(file) {
+  const m = (await file.text()).match(/data-gurl="([^"]+)"/);
+  return m && /^https:\/\/(docs|drive)\.google\.com\//.test(m[1]) ? m[1].replace(/&amp;/g, '&') : null;
+}
+
+async function savePreviewEdit() {
+  const p = P();
+  const e = byName(p.focus, p), ta = $('#pvEdit');
+  if (!e || !ta) return;
+  const dir = cwd(p);
+  await busy('Zapisywanie', async () => {
+    await writeFile(dir, e.name, ta.value);
+    toast('Zapisano');
+    await reloadDir(dir, [e.name]);
+  });
+}
+
+async function openEntry(e, p = P()) {
+  if (!e) return;
+  if (e.isDir) {
+    p.stack.push({ name: e.name, handle: e.handle });
+    p.filter = ''; p.search.value = '';
+    p.focus = null;
+    return loadDir(p, []);
+  }
+  if (KIND[e.kind].g) {
+    const url = await readShortcut(await e.handle.getFile());
+    if (url) return void window.open(url, '_blank', 'noopener');
+  }
+  openPreview(e.name);
+}
+
+async function openInTab(e) {
+  const url = URL.createObjectURL(await e.handle.getFile());
+  window.open(url, '_blank');
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
 
 /* ============================================================
    Powiadomienia i okna dialogowe
@@ -206,401 +716,6 @@ async function moveEntry(h, srcDir, dest, name) {
   await srcDir.removeEntry(h.name, { recursive: true });
 }
 
-async function busy(label, fn) {
-  const st = $('#status');
-  const prev = st.innerHTML;
-  st.textContent = label + '…';
-  try { return await fn(); }
-  catch (e) { console.error(e); toast(e.message || String(e)); }
-  finally { st.innerHTML = prev; }
-}
-
-const actions = {
-  async newFolder() {
-    const dir = cwd(); if (!dir) return;
-    const r = await ask({ title: 'Nowy folder', label: 'Nazwa', value: uniqueName(await namesIn(dir), 'Nowy folder'), ok: 'Utwórz' });
-    if (!r) return;
-    if (badName(r.value)) return toast('Nieprawidłowa nazwa');
-    await busy('Tworzenie folderu', async () => {
-      if ((await namesIn(dir)).has(r.value)) throw new Error('Element o tej nazwie już istnieje');
-      await dir.getDirectoryHandle(r.value, { create: true });
-      await loadDir([r.value]);
-    });
-  },
-  async newText() {
-    const dir = cwd(); if (!dir) return;
-    const value = uniqueName(await namesIn(dir), 'Nowy dokument.txt');
-    const r = await ask({ title: 'Nowy plik tekstowy', label: 'Nazwa', value, ok: 'Utwórz', select: [0, value.lastIndexOf('.')] });
-    if (!r) return;
-    if (badName(r.value)) return toast('Nieprawidłowa nazwa');
-    await busy('Tworzenie pliku', async () => {
-      if ((await namesIn(dir)).has(r.value)) throw new Error('Element o tej nazwie już istnieje');
-      await writeFile(dir, r.value, '');
-      await loadDir([r.value]);
-      openPreview(r.value, true);
-    });
-  },
-  upload() { if (cwd()) $('#uploadInput').click(); },
-  copy() { setClip('copy'); },
-  cut() { setClip('cut'); },
-  async paste() {
-    const dir = cwd(), clip = state.clip;
-    if (!dir || !clip) return;
-    await busy(clip.mode === 'cut' ? 'Przenoszenie' : 'Kopiowanie', async () => {
-      const names = await namesIn(dir);
-      const same = await clip.src.isSameEntry(dir);
-      const added = [];
-      for (const h of clip.items) {
-        if (clip.mode === 'cut' && same) continue;
-        const name = uniqueName(names, h.name);
-        names.add(name);
-        if (clip.mode === 'cut') await moveEntry(h, clip.src, dir, name);
-        else await copyEntry(h, dir, name);
-        added.push(name);
-      }
-      if (clip.mode === 'cut') state.clip = null;
-      await loadDir(added);
-      if (added.length) toast(`${clip.mode === 'cut' ? 'Przeniesiono' : 'Skopiowano'}: ${added.length}`);
-    });
-  },
-  async rename() {
-    const [e] = selected(); if (!e) return;
-    const dot = e.isDir ? -1 : e.name.lastIndexOf('.');
-    const r = await ask({ title: 'Zmień nazwę', label: 'Nowa nazwa', value: e.name, ok: 'Zmień', select: [0, dot > 0 ? dot : e.name.length] });
-    if (!r || r.value === e.name) return;
-    if (badName(r.value)) return toast('Nieprawidłowa nazwa');
-    const dir = cwd();
-    await busy('Zmiana nazwy', async () => {
-      if ((await namesIn(dir)).has(r.value)) throw new Error('Element o tej nazwie już istnieje');
-      let done = false;
-      if (typeof e.handle.move === 'function') { try { await e.handle.move(r.value); done = true; } catch { /* fallback */ } }
-      if (!done) { await copyEntry(e.handle, dir, r.value); await dir.removeEntry(e.name, { recursive: true }); }
-      await loadDir([r.value]);
-    });
-  },
-  async delete() {
-    const items = selected(); if (!items.length) return;
-    const what = items.length === 1 ? `„${items[0].name}”` : `${items.length} elementy`;
-    const r = await ask({ title: 'Usunąć na stałe?', text: `${what} zostanie trwale usunięte z dysku. Tej operacji nie można cofnąć.`, input: false, ok: 'Usuń', danger: true });
-    if (!r) return;
-    await busy('Usuwanie', async () => {
-      for (const e of items) await cwd().removeEntry(e.name, { recursive: true });
-      await loadDir();
-      toast(`Usunięto: ${items.length}`);
-    });
-  },
-  async download() {
-    for (const e of selected().filter((x) => !x.isDir)) {
-      const url = URL.createObjectURL(await e.handle.getFile());
-      const a = Object.assign(document.createElement('a'), { href: url, download: e.name });
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 10000);
-    }
-  },
-  toGoogle() { const [e] = selected(); if (e) Google.convert(e); },
-  selectAll() { visible().forEach((e) => state.sel.add(e.name)); refreshSel(); },
-  up() { if (state.stack.length > 1) { const from = state.stack.pop().name; loadDir([from]); } },
-  open(e) { openEntry(e); },
-};
-
-function setClip(mode) {
-  const items = selected(); if (!items.length) return;
-  state.clip = { mode, src: cwd(), items: items.map((e) => e.handle) };
-  toast(`${mode === 'cut' ? 'Wycięto' : 'Skopiowano'} do schowka: ${items.length}`);
-  render();
-}
-
-/* ============================================================
-   Miejsca (foldery główne)
-   ============================================================ */
-async function loadRoots() {
-  state.roots = (await idb.get('roots')) || [];
-  if (DEMO && navigator.storage?.getDirectory) {
-    state.roots.unshift({ id: 'opfs', name: 'Pamięć aplikacji', handle: await navigator.storage.getDirectory(), temp: true });
-  }
-}
-const saveRoots = () => idb.set('roots', state.roots.filter((r) => !r.temp).map(({ id, name, handle }) => ({ id, name, handle })));
-
-async function addRoot() {
-  if (!('showDirectoryPicker' in window)) return toast('Ta przeglądarka nie obsługuje dostępu do folderów. Użyj Chrome na Chromebooku.');
-  let h;
-  try { h = await window.showDirectoryPicker({ id: 'pliki', mode: 'readwrite' }); }
-  catch (e) { if (e.name !== 'AbortError') toast('Nie można otworzyć folderu: ' + e.message); return; }
-  for (const r of state.roots) if (await r.handle.isSameEntry(h)) return openRoot(r.id);
-  const r = { id: String(Date.now()), name: h.name, handle: h };
-  state.roots.push(r);
-  await saveRoots();
-  openRoot(r.id);
-}
-async function removeRoot(id) {
-  state.roots = state.roots.filter((r) => r.id !== id);
-  await saveRoots();
-  if (state.rootId === id) { state.rootId = null; state.stack = []; state.entries = []; }
-  render();
-}
-async function verify(h) {
-  const o = { mode: 'readwrite' };
-  if (!h.queryPermission || (await h.queryPermission(o)) === 'granted') return true;
-  return (await h.requestPermission(o)) === 'granted';
-}
-async function openRoot(id) {
-  const r = state.roots.find((x) => x.id === id); if (!r) return;
-  try { if (!(await verify(r.handle))) return toast('Bez zgody na dostęp nie można otworzyć folderu'); }
-  catch (e) { return toast('Folder jest niedostępny: ' + e.message); }
-  state.rootId = id;
-  state.stack = [{ name: r.name, handle: r.handle }];
-  localStorage.setItem('lastRoot', id);
-  $('#sidebar').classList.remove('open');
-  await loadDir();
-}
-
-/* ============================================================
-   Wczytywanie folderu
-   ============================================================ */
-let loadSeq = 0;
-async function loadDir(selectNames = []) {
-  const dir = cwd();
-  const seq = ++loadSeq;
-  if (!dir) { state.entries = []; return render(); }
-  const handles = [];
-  try { for await (const h of dir.values()) handles.push(h); }
-  catch (e) { toast('Nie można odczytać folderu: ' + e.message); }
-  const entries = await Promise.all(handles.map(async (h) => {
-    const e = { name: h.name, handle: h, isDir: h.kind === 'directory', kind: h.kind === 'directory' ? 'folder' : kindOf(h.name), size: null, mtime: null, type: '' };
-    if (!e.isDir) { try { const f = await h.getFile(); e.size = f.size; e.mtime = f.lastModified; e.type = f.type; } catch { /* plik niedostępny */ } }
-    return e;
-  }));
-  if (seq !== loadSeq) return;
-  state.entries = entries;
-  state.sel = new Set(selectNames.filter((n) => byName(n)));
-  state.anchor = selectNames[0] || null;
-  if (state.focus && !byName(state.focus)) state.focus = null;
-  if (!state.focus || !state.sel.has(state.focus)) state.focus = [...state.sel][0] || null;
-  render();
-  renderPreview();
-  if (selectNames[0]) document.querySelector(`[data-name="${CSS.escape(selectNames[0])}"]`)?.scrollIntoView({ block: 'nearest' });
-}
-
-function visible() {
-  const q = state.filter.toLowerCase();
-  const list = q ? state.entries.filter((e) => e.name.toLowerCase().includes(q)) : [...state.entries];
-  const { sortKey: k, sortDir: d } = state;
-  const coll = new Intl.Collator('pl', { numeric: true, sensitivity: 'base' });
-  list.sort((a, b) => {
-    if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
-    let r = 0;
-    if (k === 'size') r = (a.size ?? -1) - (b.size ?? -1);
-    else if (k === 'mtime') r = (a.mtime ?? 0) - (b.mtime ?? 0);
-    else if (k === 'type') r = coll.compare(KIND[a.kind].t, KIND[b.kind].t);
-    return (r || coll.compare(a.name, b.name)) * (k === 'name' || r ? d : 1);
-  });
-  return list;
-}
-
-/* ============================================================
-   Renderowanie
-   ============================================================ */
-let thumbUrls = [];
-function render() {
-  renderRoots();
-  renderCrumbs();
-  renderGoogleSide();
-  const files = $('#files');
-  files.className = 'files ' + state.view;
-  thumbUrls.forEach(URL.revokeObjectURL);
-  thumbUrls = [];
-  $('#viewBtn').innerHTML = state.view === 'list'
-    ? '<svg viewBox="0 0 24 24"><path d="M3 3h8v8H3zm10 0h8v8h-8zM3 13h8v8H3zm10 0h8v8h-8z"/></svg>'
-    : '<svg viewBox="0 0 24 24"><path d="M3 5h18v2H3zm0 6h18v2H3zm0 6h18v2H3z"/></svg>';
-  $('#viewBtn').title = state.view === 'list' ? 'Widok siatki' : 'Widok listy';
-  $('#previewBtn').classList.toggle('on', state.preview);
-  $('#preview').classList.toggle('off', !state.preview);
-  $('#upBtn').disabled = state.stack.length < 2;
-
-  if (!cwd()) { files.innerHTML = welcomeHtml(); updateUi(); return; }
-  const list = visible();
-  const cut = state.clip?.mode === 'cut' && state.clip.src === cwd() ? new Set(state.clip.items.map((h) => h.name)) : null;
-  const cls = (e) => (state.sel.has(e.name) ? ' sel' : '') + (cut?.has(e.name) ? ' cut' : '');
-
-  if (!list.length) {
-    files.innerHTML = `<div class="empty">${icon('folder', 72)}<p>${state.filter ? 'Brak wyników dla „' + esc(state.filter) + '”' : 'Ten folder jest pusty'}</p><small>Przeciągnij tu pliki albo użyj przycisku „Nowy”</small></div>`;
-  } else if (state.view === 'list') {
-    const h = (key, label) => `<button data-sort="${key}" class="${state.sortKey === key ? 'sorted' : ''}" data-arrow="${state.sortDir > 0 ? '↑' : '↓'}">${label}</button>`;
-    files.innerHTML = `<div class="row head">${h('name', 'Nazwa')}${h('size', 'Rozmiar')}${h('type', 'Typ')}${h('mtime', 'Zmodyfikowano')}</div>` +
-      list.map((e) => `<div class="row${cls(e)}" data-name="${esc(e.name)}" draggable="true">
-        <div class="name">${icon(e.kind)}<span title="${esc(e.name)}">${esc(e.name)}</span></div>
-        <div class="meta">${e.isDir ? '—' : fmtSize(e.size)}</div>
-        <div class="meta type">${KIND[e.kind].t}</div>
-        <div class="meta date">${fmtDate(e.mtime)}</div></div>`).join('');
-  } else {
-    files.innerHTML = '<div class="grid-wrap">' + list.map((e) => `<div class="tile${cls(e)}" data-name="${esc(e.name)}" draggable="true">
-        <div class="thumb">${icon(e.kind, 56)}</div>
-        <div class="tname">${icon(e.kind, 18)}<span title="${esc(e.name)}">${esc(e.name)}</span></div></div>`).join('') + '</div>';
-    loadThumbs(list.filter((e) => e.kind === 'image' && e.size < 20e6).slice(0, 300));
-  }
-  updateUi();
-}
-
-async function loadThumbs(list) {
-  const seq = loadSeq;
-  for (const e of list) {
-    if (seq !== loadSeq || state.view !== 'grid') return;
-    const el = document.querySelector(`.tile[data-name="${CSS.escape(e.name)}"] .thumb`);
-    if (!el) continue;
-    try {
-      const url = URL.createObjectURL(await e.handle.getFile());
-      thumbUrls.push(url);
-      el.innerHTML = `<img src="${url}" alt="" loading="lazy">`;
-    } catch { /* pomiń */ }
-  }
-}
-
-function welcomeHtml() {
-  const supported = 'showDirectoryPicker' in window;
-  return `<div class="welcome">
-    <img class="big" src="icons/icon.svg" alt="">
-    <h1>Witaj w Plikach</h1>
-    ${supported
-      ? `<p>Dodaj folder z Chromebooka (np. „Pobrane” albo podfolder „Moje pliki”),<br>aby przeglądać, porządkować i edytować pliki.</p>
-         <div class="cta"><button class="btn primary" data-welcome="add">Dodaj folder</button>${state.roots.length ? `<button class="btn" data-welcome="last">Otwórz ostatni</button>` : ''}</div>`
-      : `<p><b>Ta przeglądarka nie obsługuje dostępu do plików.</b><br>Otwórz aplikację w Chrome na Chromebooku lub komputerze.</p>`}
-    <p style="margin-top:28px">Dokumenty Google możesz tworzyć od razu z panelu bocznego.</p>
-  </div>`;
-}
-
-function renderRoots() {
-  $('#roots').innerHTML = state.roots.map((r) => `<li><div class="nav-item ${r.id === state.rootId ? 'active' : ''}" role="button" tabindex="0" data-root="${r.id}">
-      ${icon('folder', 20)}<span class="label" title="${esc(r.name)}">${esc(r.name)}</span>
-      ${r.temp ? '' : `<button class="x" data-unroot="${r.id}" title="Usuń z listy (pliki zostaną)" aria-label="Usuń z listy">✕</button>`}
-    </div></li>`).join('');
-}
-
-function renderCrumbs() {
-  $('#crumbs').innerHTML = state.stack.map((s, i) => `<li><button data-crumb="${i}" title="${esc(s.name)}">${esc(s.name)}</button></li>`).join('');
-}
-
-// Odśwież tylko zaznaczenie (bez przebudowy listy – inaczej psuje się podwójne kliknięcie)
-function refreshSel() {
-  document.querySelectorAll('#files [data-name]').forEach((el) => el.classList.toggle('sel', state.sel.has(el.dataset.name)));
-  updateUi();
-}
-
-function updateUi() {
-  const sel = selected();
-  const one = sel.length === 1;
-  const has = !!cwd();
-  document.querySelectorAll('#actions button').forEach((b) => {
-    const need = b.dataset.need;
-    let ok = has;
-    if (need === '1') ok = has && sel.length > 0;
-    if (need === 'one') ok = has && one;
-    if (need === 'files') ok = has && sel.some((e) => !e.isDir);
-    if (need === 'convertible') ok = has && one && !!Google.targetFor(sel[0]);
-    if (b.dataset.act === 'paste') ok = has && !!state.clip;
-    b.disabled = !ok;
-  });
-  const total = sel.reduce((s, e) => s + (e.size || 0), 0);
-  $('#status').innerHTML = has
-    ? `<span>${visible().length} elem.</span>${sel.length ? `<span>Zaznaczono: ${sel.length}${total ? ' · ' + fmtSize(total) : ''}</span>` : ''}${state.clip ? `<span class="clip">Schowek: ${state.clip.items.length} (${state.clip.mode === 'cut' ? 'wycięte' : 'skopiowane'})</span>` : ''}`
-    : '<span>Nie wybrano folderu</span>';
-}
-
-/* ============================================================
-   Podgląd
-   ============================================================ */
-let previewUrl = null, previewSeq = 0;
-function openPreview(name, edit = false) {
-  state.focus = name;
-  if (!state.preview) { state.preview = true; localStorage.setItem('preview', '1'); render(); }
-  renderPreview(edit);
-}
-async function renderPreview(edit = false) {
-  const pv = $('#preview');
-  const seq = ++previewSeq;
-  if (previewUrl) { URL.revokeObjectURL(previewUrl); previewUrl = null; }
-  const e = state.focus && byName(state.focus);
-  if (!e) {
-    const n = state.sel.size;
-    pv.innerHTML = `<div class="empty" style="padding:40px 10px">${n > 1 ? `Zaznaczono ${n} elementy` : 'Wybierz plik, aby zobaczyć podgląd'}</div>`;
-    return;
-  }
-  if (e.isDir) {
-    let count = 0;
-    try { for await (const _ of e.handle.keys()) count++; } catch { /* */ }
-    if (seq !== previewSeq) return;
-    pv.innerHTML = `<div class="pv-media">${icon('folder', 72, 'big')}</div><h3>${esc(e.name)}</h3>
-      <dl><dt>Typ</dt><dd>Folder</dd><dt>Zawartość</dt><dd>${count} elem.</dd></dl>
-      <div class="pv-actions"><button class="btn primary" data-pv="open">Otwórz</button></div>`;
-    return;
-  }
-  let file;
-  try { file = await e.handle.getFile(); } catch (err) { pv.innerHTML = `<p class="hint">Nie można odczytać pliku: ${esc(err.message)}</p>`; return; }
-  if (seq !== previewSeq) return;
-  const url = (previewUrl = URL.createObjectURL(file));
-  let media = `<div class="pv-media">${icon(e.kind, 72, 'big')}</div>`;
-  let body = '';
-  if (e.kind === 'image') media = `<div class="pv-media"><img src="${url}" alt=""></div>`;
-  else if (e.kind === 'video') media = `<div class="pv-media"><video src="${url}" controls></video></div>`;
-  else if (e.kind === 'audio') media = `<div class="pv-media"><audio src="${url}" controls></audio></div>`;
-  else if (e.kind === 'pdf') media = `<div class="pv-media"><iframe src="${url}" title="Podgląd PDF"></iframe></div>`;
-  else if (KIND[e.kind].g) {
-    const gurl = await readShortcut(file);
-    body = gurl ? `<p class="hint">Skrót do pliku na Dysku Google.</p>` : `<p class="hint">Nie znaleziono adresu w skrócie.</p>`;
-  } else if (isText(e) && file.size < 2e6) {
-    const text = await file.text();
-    if (seq !== previewSeq) return;
-    body = edit
-      ? `<textarea id="pvEdit" spellcheck="false">${esc(text)}</textarea><div class="pv-actions"><button class="btn primary" data-pv="save">Zapisz (Ctrl+S)</button><button class="btn" data-pv="cancel">Anuluj</button></div>`
-      : `<pre>${esc(text.slice(0, 200000)) || '<span class="hint">(plik jest pusty)</span>'}</pre>`;
-  }
-  const target = Google.targetFor(e);
-  pv.innerHTML = `${media}<h3>${esc(e.name)}</h3>
-    <dl><dt>Typ</dt><dd>${KIND[e.kind].t}${extOf(e.name) ? ` <span class="hint">(.${esc(extOf(e.name))})</span>` : ''}</dd>
-      <dt>Rozmiar</dt><dd>${fmtSize(file.size)}</dd><dt>Zmieniono</dt><dd>${new Date(file.lastModified).toLocaleString('pl-PL')}</dd></dl>
-    <div class="pv-actions">
-      ${KIND[e.kind].g ? '<button class="btn primary" data-pv="gopen">Otwórz w Google</button>' : '<button class="btn primary" data-pv="tab">Otwórz w nowej karcie</button>'}
-      ${isText(e) && !edit && file.size < 2e6 ? '<button class="btn" data-pv="edit">Edytuj</button>' : ''}
-      <button class="btn" data-pv="download">Pobierz</button>
-      ${target ? `<button class="btn" data-pv="convert">Otwórz jako ${esc(Google.types[target].short)}</button>` : ''}
-    </div>${body}`;
-  if (edit) $('#pvEdit')?.focus();
-}
-
-async function readShortcut(file) {
-  const m = (await file.text()).match(/data-gurl="([^"]+)"/);
-  return m && /^https:\/\/(docs|drive)\.google\.com\//.test(m[1]) ? m[1].replace(/&amp;/g, '&') : null;
-}
-
-async function savePreviewEdit() {
-  const e = byName(state.focus), ta = $('#pvEdit');
-  if (!e || !ta) return;
-  await busy('Zapisywanie', async () => {
-    await writeFile(cwd(), e.name, ta.value);
-    toast('Zapisano');
-    await loadDir([e.name]);
-  });
-}
-
-async function openEntry(e) {
-  if (!e) return;
-  if (e.isDir) {
-    state.stack.push({ name: e.name, handle: e.handle });
-    state.filter = ''; $('#search').value = '';
-    state.focus = null;
-    return loadDir();
-  }
-  if (KIND[e.kind].g) {
-    const url = await readShortcut(await e.handle.getFile());
-    if (url) return void window.open(url, '_blank', 'noopener');
-  }
-  openPreview(e.name);
-}
-
-async function openInTab(e) {
-  const url = URL.createObjectURL(await e.handle.getFile());
-  window.open(url, '_blank');
-  setTimeout(() => URL.revokeObjectURL(url), 60000);
-}
 
 /* ============================================================
    Google: tworzenie dokumentów i konwersja plików
@@ -689,7 +804,7 @@ const Google = {
     const dir = cwd();
     const r = await ask({
       title: 'Nowy: ' + t.label, label: 'Nazwa', value: t.def, ok: 'Utwórz',
-      checkbox: dir ? { label: `Zapisz skrót w bieżącym folderze („${state.stack.at(-1).name}”)`, checked: localStorage.getItem('gShortcut') !== '0' } : null,
+      checkbox: dir ? { label: `Zapisz skrót w bieżącym folderze („${P().stack.at(-1).name}”)`, checked: localStorage.getItem('gShortcut') !== '0' } : null,
     });
     if (!r) return;
     const name = r.value || t.def;
@@ -746,7 +861,7 @@ const Google = {
       `<meta http-equiv="refresh" content="0; url=${esc(url)}"></head><body>` +
       `<p>Przekierowanie do <a href="${esc(url)}" data-gurl="${esc(url)}">${esc(name)}</a>…</p></body></html>`;
     await writeFile(dir, fname, html);
-    if (dir === cwd()) await loadDir([fname]);
+    await reloadDir(dir, [fname]);
   },
 
   disconnect() {
@@ -792,6 +907,7 @@ async function openSettings() {
   toast(cid ? 'Zapisano. Przy pierwszym tworzeniu pojawi się logowanie Google.' : 'Wyłączono połączenie – działa tryb szybki');
 }
 
+
 /* ============================================================
    Menu (przycisk „Nowy” i menu kontekstowe)
    ============================================================ */
@@ -800,8 +916,8 @@ function showMenu(x, y, items) {
   m.innerHTML = items.map((it, i) => it === '-' ? '<hr>' : `<button role="menuitem" data-i="${i}" ${it.disabled ? 'disabled' : ''}>${it.icon || ''}<span>${esc(it.label)}</span>${it.kbd ? `<span class="kbd">${it.kbd}</span>` : ''}</button>`).join('');
   m.hidden = false;
   const r = m.getBoundingClientRect();
-  m.style.left = Math.min(x, innerWidth - r.width - 8) + 'px';
-  m.style.top = Math.min(y, innerHeight - r.height - 8) + 'px';
+  m.style.left = Math.max(8, Math.min(x, innerWidth - r.width - 8)) + 'px';
+  m.style.top = Math.max(8, Math.min(y, innerHeight - r.height - 8)) + 'px';
   m.onclick = (ev) => {
     const b = ev.target.closest('button[data-i]');
     if (!b) return;
@@ -830,17 +946,23 @@ function newMenuItems() {
 
 function contextItems() {
   const sel = selected();
+  const dualOk = state.dual && !!cwd(other());
   if (!sel.length) return [...newMenuItems(), '-', { label: 'Wklej', run: actions.paste, disabled: !state.clip, kbd: 'Ctrl+V' }, { label: 'Zaznacz wszystko', run: actions.selectAll, kbd: 'Ctrl+A' }];
   const one = sel.length === 1 ? sel[0] : null;
   const target = one && Google.targetFor(one);
   return [
     { label: 'Otwórz', run: () => openEntry(one), disabled: !one, kbd: 'Enter' },
     ...(one && !one.isDir && !KIND[one.kind].g ? [{ label: 'Otwórz w nowej karcie', run: () => openInTab(one) }] : []),
+    ...(one?.isDir && state.dual ? [{ label: 'Otwórz w drugim panelu', run: () => openInOther(one) }] : []),
     ...(target ? [{ label: 'Otwórz jako ' + Google.types[target].short, icon: icon(target === 'document' ? 'gdoc' : target === 'spreadsheet' ? 'gsheet' : 'gslide', 20), run: () => Google.convert(one) }] : []),
     '-',
     { label: 'Kopiuj', run: actions.copy, kbd: 'Ctrl+C' },
     { label: 'Wytnij', run: actions.cut, kbd: 'Ctrl+X' },
     { label: 'Wklej', run: actions.paste, disabled: !state.clip, kbd: 'Ctrl+V' },
+    ...(state.dual ? [
+      { label: 'Kopiuj do drugiego panelu', run: actions.copyTo, disabled: !dualOk, kbd: 'F5' },
+      { label: 'Przenieś do drugiego panelu', run: actions.moveTo, disabled: !dualOk, kbd: 'F6' },
+    ] : []),
     { label: 'Zmień nazwę', run: actions.rename, disabled: !one, kbd: 'F2' },
     { label: 'Pobierz', run: actions.download, disabled: !sel.some((e) => !e.isDir) },
     '-',
@@ -848,55 +970,74 @@ function contextItems() {
   ];
 }
 
+function openInOther(e) {
+  const q = other();
+  q.rootId = P().rootId;
+  q.stack = [...P().stack, { name: e.name, handle: e.handle }];
+  q.filter = ''; q.search.value = ''; q.focus = null;
+  loadDir(q, []);
+}
+
 /* ============================================================
    Zdarzenia
    ============================================================ */
-function selectClick(name, ev) {
-  const list = visible().map((e) => e.name);
-  if (ev.shiftKey && state.anchor && list.includes(state.anchor)) {
-    const [a, b] = [list.indexOf(state.anchor), list.indexOf(name)].sort((x, y) => x - y);
-    if (!(ev.ctrlKey || ev.metaKey)) state.sel.clear();
-    list.slice(a, b + 1).forEach((n) => state.sel.add(n));
+function selectClick(p, name, ev) {
+  setActive(p.i);
+  const list = visible(p).map((e) => e.name);
+  if (ev.shiftKey && p.anchor && list.includes(p.anchor)) {
+    const [a, b] = [list.indexOf(p.anchor), list.indexOf(name)].sort((x, y) => x - y);
+    if (!(ev.ctrlKey || ev.metaKey)) p.sel.clear();
+    list.slice(a, b + 1).forEach((n) => p.sel.add(n));
   } else if (ev.ctrlKey || ev.metaKey) {
-    state.sel.has(name) ? state.sel.delete(name) : state.sel.add(name);
-    state.anchor = name;
+    p.sel.has(name) ? p.sel.delete(name) : p.sel.add(name);
+    p.anchor = name;
   } else {
-    state.sel = new Set([name]);
-    state.anchor = name;
+    p.sel = new Set([name]);
+    p.anchor = name;
   }
-  state.focus = state.sel.has(name) ? name : [...state.sel][0] || null;
-  refreshSel();
+  p.focus = p.sel.has(name) ? name : [...p.sel][0] || null;
+  refreshSel(p);
   renderPreview();
 }
 
-function bind() {
-  const files = $('#files');
+function clearDropMarks() {
+  document.querySelectorAll('.drop-target, .drop-into, .dragover').forEach((el) => el.classList.remove('drop-target', 'drop-into', 'dragover'));
+  $('#dropHint').hidden = true;
+}
+
+function bindPane(p) {
+  const files = p.files;
+  p.root.addEventListener('pointerdown', () => setActive(p.i));
+  p.root.addEventListener('focusin', () => setActive(p.i));
 
   files.addEventListener('click', (ev) => {
+    const wr = ev.target.closest('[data-welcome-root]');
+    if (wr) return openRoot(wr.dataset.welcomeRoot, p);
     const w = ev.target.closest('[data-welcome]');
-    if (w) return w.dataset.welcome === 'add' ? addRoot() : openRoot(localStorage.getItem('lastRoot') || state.roots[0]?.id);
+    if (w) return addRoot();
     const s = ev.target.closest('[data-sort]');
     if (s) {
       const k = s.dataset.sort;
       state.sortDir = state.sortKey === k ? -state.sortDir : 1;
       state.sortKey = k;
       localStorage.setItem('sortKey', k); localStorage.setItem('sortDir', state.sortDir);
-      return render();
+      return shown().forEach(renderPane);
     }
     const item = ev.target.closest('[data-name]');
-    if (item) return selectClick(item.dataset.name, ev);
-    if (state.sel.size) { state.sel.clear(); state.focus = null; refreshSel(); renderPreview(); }
+    if (item) return selectClick(p, item.dataset.name, ev);
+    if (p.sel.size) { p.sel.clear(); p.focus = null; refreshSel(p); renderPreview(); }
   });
   files.addEventListener('dblclick', (ev) => {
     const item = ev.target.closest('[data-name]');
-    if (item) openEntry(byName(item.dataset.name));
+    if (item) openEntry(byName(item.dataset.name, p), p);
   });
   files.addEventListener('contextmenu', (ev) => {
-    if (!cwd()) return;
+    setActive(p.i);
+    if (!cwd(p)) return;
     ev.preventDefault();
     const item = ev.target.closest('[data-name]');
-    if (item && !state.sel.has(item.dataset.name)) selectClick(item.dataset.name, {});
-    if (!item && state.sel.size) { state.sel.clear(); refreshSel(); }
+    if (item && !p.sel.has(item.dataset.name)) selectClick(p, item.dataset.name, {});
+    if (!item && p.sel.size) { p.sel.clear(); refreshSel(p); }
     showMenu(ev.clientX, ev.clientY, contextItems());
   });
 
@@ -907,80 +1048,115 @@ function bind() {
     if (!item) return;
     const t = ev.touches[0];
     pressTimer = setTimeout(() => {
-      if (!state.sel.has(item.dataset.name)) selectClick(item.dataset.name, {});
+      if (!p.sel.has(item.dataset.name)) selectClick(p, item.dataset.name, {});
       showMenu(t.clientX, t.clientY, contextItems());
     }, 550);
   }, { passive: true });
   ['touchend', 'touchmove', 'touchcancel'].forEach((n) => files.addEventListener(n, () => clearTimeout(pressTimer), { passive: true }));
 
-  // Przeciąganie: wewnątrz – przenoszenie do folderu; z zewnątrz – kopiowanie
-  let dragNames = null;
+  // Przeciąganie:
+  //  - w obrębie panelu na folder → przeniesienie
+  //  - do drugiego panelu → kopiowanie (z Shift → przeniesienie)
+  //  - z innej aplikacji → kopiowanie
   files.addEventListener('dragstart', (ev) => {
     const item = ev.target.closest('[data-name]');
     if (!item) return;
-    if (!state.sel.has(item.dataset.name)) selectClick(item.dataset.name, {});
-    dragNames = [...state.sel];
-    ev.dataTransfer.effectAllowed = 'move';
-    ev.dataTransfer.setData('text/plain', dragNames.join('\n'));
+    if (!p.sel.has(item.dataset.name)) selectClick(p, item.dataset.name, {});
+    state.drag = { pane: p, names: [...p.sel] };
+    ev.dataTransfer.effectAllowed = 'copyMove';
+    ev.dataTransfer.setData('text/plain', state.drag.names.join('\n'));
   });
-  files.addEventListener('dragend', () => { dragNames = null; });
+  files.addEventListener('dragend', () => { state.drag = null; clearDropMarks(); });
   files.addEventListener('dragover', (ev) => {
-    if (!cwd()) return;
-    ev.preventDefault();
+    if (!cwd(p)) return;
+    const d = state.drag;
     const target = ev.target.closest('[data-name]');
-    const toFolder = target && byName(target.dataset.name)?.isDir && !dragNames?.includes(target.dataset.name);
-    ev.dataTransfer.dropEffect = dragNames ? (toFolder ? 'move' : 'none') : 'copy';
-    if (!dragNames) { files.classList.add('dragover'); $('#dropHint').hidden = false; }
+    const tEntry = target && byName(target.dataset.name, p);
+    const intoFolder = tEntry?.isDir && !(d?.pane === p && d.names.includes(tEntry.name));
+    let effect;
+    if (!d) effect = 'copy';
+    else if (d.pane === p) effect = intoFolder ? 'move' : null;
+    else effect = ev.shiftKey ? 'move' : 'copy';
+    if (!effect) { ev.dataTransfer.dropEffect = 'none'; return; }
+    ev.preventDefault();
+    ev.dataTransfer.dropEffect = effect;
+    clearDropMarks();
+    if (intoFolder) target.classList.add('drop-into');
+    else files.classList.add('drop-target');
+    const hint = $('#dropHint');
+    hint.textContent = `Upuść, aby ${effect === 'move' ? 'przenieść' : 'skopiować'}${intoFolder ? ` do „${tEntry.name}”` : ''}${d && d.pane !== p && effect === 'copy' ? ' (Shift – przenieś)' : ''}`;
+    hint.hidden = false;
   });
-  files.addEventListener('dragleave', (ev) => {
-    if (!files.contains(ev.relatedTarget)) { files.classList.remove('dragover'); $('#dropHint').hidden = true; }
-  });
+  files.addEventListener('dragleave', (ev) => { if (!files.contains(ev.relatedTarget)) clearDropMarks(); });
   files.addEventListener('drop', async (ev) => {
     ev.preventDefault();
-    files.classList.remove('dragover'); $('#dropHint').hidden = true;
-    const dir = cwd(); if (!dir) return;
-    if (dragNames) {
-      const target = byName(ev.target.closest('[data-name]')?.dataset.name);
-      const names = dragNames; dragNames = null;
-      if (!target?.isDir || names.includes(target.name)) return;
-      return busy('Przenoszenie', async () => {
-        const existing = await namesIn(target.handle);
-        for (const n of names) {
-          const e = byName(n);
-          const nn = uniqueName(existing, n); existing.add(nn);
-          await moveEntry(e.handle, dir, target.handle, nn);
-        }
-        await loadDir();
-        toast(`Przeniesiono do „${target.name}”: ${names.length}`);
+    clearDropMarks();
+    setActive(p.i);
+    const here = cwd(p); if (!here) return;
+    const tEntry = byName(ev.target.closest('[data-name]')?.dataset.name, p);
+    const d = state.drag;
+    state.drag = null;
+
+    if (d) {
+      const intoFolder = tEntry?.isDir && !(d.pane === p && d.names.includes(tEntry.name));
+      if (d.pane === p && !intoFolder) return;
+      const dest = intoFolder ? tEntry.handle : here;
+      const src = cwd(d.pane);
+      const mode = d.pane === p ? 'move' : ev.shiftKey ? 'move' : 'copy';
+      const handles = d.names.map((n) => byName(n, d.pane)?.handle).filter(Boolean);
+      return busy(mode === 'move' ? 'Przenoszenie' : 'Kopiowanie', async () => {
+        const added = await transfer(handles, src, dest, mode);
+        await loadDir(p, intoFolder ? undefined : added);
+        if (d.pane !== p) await loadDir(d.pane, mode === 'move' ? [] : undefined);
+        toast(`${mode === 'move' ? 'Przeniesiono' : 'Skopiowano'}${intoFolder ? ` do „${tEntry.name}”` : ''}: ${added.length}`);
       });
     }
-    // Z zewnątrz: najpierw zbierz uchwyty synchronicznie (lista znika po zdarzeniu)
+    // Z innej aplikacji: najpierw zbierz uchwyty synchronicznie (lista znika po zdarzeniu)
     const items = [...ev.dataTransfer.items].filter((i) => i.kind === 'file');
     const handlePromises = items.map((i) => (i.getAsFileSystemHandle ? i.getAsFileSystemHandle() : null));
     const plainFiles = [...ev.dataTransfer.files];
+    const dest = tEntry?.isDir ? tEntry.handle : here;
     await busy('Kopiowanie', async () => {
-      const names = await namesIn(dir);
+      const names = await namesIn(dest);
       const added = [];
       const handles = await Promise.all(handlePromises);
       if (handles.length && handles.every(Boolean)) {
-        for (const h of handles) { const n = uniqueName(names, h.name); names.add(n); await copyEntry(h, dir, n); added.push(n); }
+        for (const h of handles) { const n = uniqueName(names, h.name); names.add(n); await copyEntry(h, dest, n); added.push(n); }
       } else {
-        for (const f of plainFiles) { const n = uniqueName(names, f.name); names.add(n); await writeFile(dir, n, f); added.push(n); }
+        for (const f of plainFiles) { const n = uniqueName(names, f.name); names.add(n); await writeFile(dest, n, f); added.push(n); }
       }
-      await loadDir(added);
+      await reloadDir(dest, added);
+      if (dest !== here) await loadDir(p);
       toast(`Dodano: ${added.length}`);
     });
   });
 
+  p.up.onclick = () => { setActive(p.i); actions.up(p); };
+  p.crumbs.onclick = (ev) => {
+    const b = ev.target.closest('[data-crumb]');
+    if (!b) return;
+    const i = +b.dataset.crumb;
+    if (i === p.stack.length - 1) return;
+    const from = p.stack[i + 1].name;
+    p.stack = p.stack.slice(0, i + 1);
+    loadDir(p, [from]);
+  };
+  p.search.addEventListener('input', () => { p.filter = p.search.value; renderPane(p); updateUi(); });
+}
+
+function bind() {
+  panes.forEach(bindPane);
+
   $('#uploadInput').addEventListener('change', async (ev) => {
     const list = [...ev.target.files];
     ev.target.value = '';
-    if (!list.length || !cwd()) return;
+    const dir = cwd();
+    if (!list.length || !dir) return;
     await busy('Przesyłanie', async () => {
-      const names = await namesIn(cwd());
+      const names = await namesIn(dir);
       const added = [];
-      for (const f of list) { const n = uniqueName(names, f.name); names.add(n); await writeFile(cwd(), n, f); added.push(n); }
-      await loadDir(added);
+      for (const f of list) { const n = uniqueName(names, f.name); names.add(n); await writeFile(dir, n, f); added.push(n); }
+      await reloadDir(dir, added);
       toast(`Dodano: ${added.length}`);
     });
   });
@@ -993,7 +1169,8 @@ function bind() {
   $('#preview').addEventListener('click', (ev) => {
     const b = ev.target.closest('[data-pv]');
     if (!b) return;
-    const e = byName(state.focus);
+    const p = P();
+    const e = byName(p.focus, p);
     if (!e) return;
     ({
       open: () => openEntry(e),
@@ -1001,7 +1178,7 @@ function bind() {
       edit: () => renderPreview(true),
       save: savePreviewEdit,
       cancel: () => renderPreview(false),
-      download: () => { state.sel = new Set([e.name]); actions.download(); },
+      download: () => { p.sel = new Set([e.name]); refreshSel(p); actions.download(); },
       convert: () => Google.convert(e),
       gopen: () => openEntry(e),
     })[b.dataset.pv]?.();
@@ -1023,41 +1200,31 @@ function bind() {
   $('#settingsBtn').onclick = openSettings;
   $('#newBtn').onclick = (ev) => { const r = ev.currentTarget.getBoundingClientRect(); showMenu(r.left, r.bottom + 4, newMenuItems()); ev.stopPropagation(); };
   $('#menuBtn').onclick = (ev) => { $('#sidebar').classList.toggle('open'); ev.stopPropagation(); };
-  $('#upBtn').onclick = actions.up;
-  $('#crumbs').onclick = (ev) => {
-    const b = ev.target.closest('[data-crumb]');
-    if (!b) return;
-    const i = +b.dataset.crumb;
-    if (i === state.stack.length - 1) return;
-    const from = state.stack[i + 1].name;
-    state.stack = state.stack.slice(0, i + 1);
-    loadDir([from]);
-  };
-  $('#viewBtn').onclick = () => { state.view = state.view === 'list' ? 'grid' : 'list'; localStorage.setItem('view', state.view); render(); };
+  $('#viewBtn').onclick = () => { state.view = state.view === 'list' ? 'grid' : 'list'; localStorage.setItem('view', state.view); renderAll(); };
+  $('#dualBtn').onclick = toggleDual;
   $('#previewBtn').onclick = togglePreview;
-  $('#search').addEventListener('input', (ev) => { state.filter = ev.target.value; render(); });
 
   document.addEventListener('click', (ev) => {
     if (!ev.target.closest('#menu')) hideMenu();
     if (!ev.target.closest('#sidebar') && !ev.target.closest('#menuBtn')) $('#sidebar').classList.remove('open');
   });
   window.addEventListener('blur', hideMenu);
-  window.addEventListener('resize', hideMenu);
-
+  window.addEventListener('resize', () => { hideMenu(); updateUi(); });
   document.addEventListener('keydown', onKey);
 }
 
 function togglePreview() {
   state.preview = !state.preview;
   localStorage.setItem('preview', state.preview ? '1' : '0');
-  render();
-  if (state.preview) renderPreview();
+  renderAll();
+  renderPreview();
 }
 
 function onKey(ev) {
   if ($('#dlg').open) return;
   const ctrl = ev.ctrlKey || ev.metaKey;
   const k = ev.key;
+  const lk = k.toLowerCase();
   if (!$('#menu').hidden) {
     if (k === 'Escape') { hideMenu(); return; }
     if (k === 'ArrowDown' || k === 'ArrowUp') {
@@ -1068,36 +1235,49 @@ function onKey(ev) {
     }
     return;
   }
-  const inField = ev.target.matches('input, textarea, [contenteditable]');
+  const p = P();
   if (ev.target.id === 'pvEdit') {
-    if (ctrl && k.toLowerCase() === 's') { ev.preventDefault(); savePreviewEdit(); }
+    if (ctrl && lk === 's') { ev.preventDefault(); savePreviewEdit(); }
     if (k === 'Escape') renderPreview(false);
     return;
   }
-  if (ctrl && k.toLowerCase() === 'f') { ev.preventDefault(); $('#search').focus(); $('#search').select(); return; }
-  if (inField) {
-    if (k === 'Escape' && ev.target.id === 'search') { ev.target.value = ''; state.filter = ''; render(); $('#files').focus(); }
-    if (k === 'ArrowDown' && ev.target.id === 'search') { ev.preventDefault(); $('#files').focus(); moveSel(1, false); }
+  // Skróty działające zawsze
+  if (ctrl && lk === 'f') { ev.preventDefault(); p.search.focus(); p.search.select(); return; }
+  if (ctrl && lk === 'd') { ev.preventDefault(); return toggleDual(); }
+  if (ctrl && lk === 'p') { ev.preventDefault(); return togglePreview(); }
+  if (ctrl && ev.shiftKey && lk === 'n') { ev.preventDefault(); return actions.newFolder(); }
+  if (k === 'Tab' && state.dual && !ev.target.matches('input, textarea, button, [contenteditable]') && !ev.altKey && !ctrl) {
+    ev.preventDefault();
+    setActive(1 - state.active);
+    P().files.focus();
     return;
   }
-  if (ctrl && ev.shiftKey && k.toLowerCase() === 'n') { ev.preventDefault(); return actions.newFolder(); }
-  if (ctrl && k.toLowerCase() === 'p') { ev.preventDefault(); return togglePreview(); }
-  if (!cwd()) return;
-  if (ctrl && k.toLowerCase() === 'a') { ev.preventDefault(); return actions.selectAll(); }
-  if (ctrl && k.toLowerCase() === 'c') return actions.copy();
-  if (ctrl && k.toLowerCase() === 'x') return actions.cut();
-  if (ctrl && k.toLowerCase() === 'v') return actions.paste();
+  if (k === 'F5' && state.dual) { ev.preventDefault(); return actions.copyTo(); }
+  if (k === 'F6' && state.dual) { ev.preventDefault(); return actions.moveTo(); }
+
+  const inField = ev.target.matches('input, textarea, [contenteditable]');
+  if (inField) {
+    const pane = panes.find((x) => x.search === ev.target);
+    if (pane && k === 'Escape') { ev.target.value = ''; pane.filter = ''; renderPane(pane); updateUi(); pane.files.focus(); }
+    if (pane && k === 'ArrowDown') { ev.preventDefault(); pane.files.focus(); moveSel(1, false); }
+    return;
+  }
+  if (!cwd(p)) return;
+  if (ctrl && lk === 'a') { ev.preventDefault(); return actions.selectAll(); }
+  if (ctrl && lk === 'c') return actions.copy();
+  if (ctrl && lk === 'x') return actions.cut();
+  if (ctrl && lk === 'v') return actions.paste();
   if (k === 'Delete' || (ev.altKey && k === 'Backspace')) { ev.preventDefault(); return actions.delete(); }
   if (k === 'F2' || (ctrl && k === 'Enter')) { ev.preventDefault(); return actions.rename(); }
   if ((ev.altKey && k === 'ArrowUp') || (k === 'Backspace' && !ev.altKey)) { ev.preventDefault(); return actions.up(); }
   if (k === 'Enter') { const [e] = selected(); if (e) { ev.preventDefault(); openEntry(e); } return; }
   if (k === ' ') { ev.preventDefault(); const [e] = selected(); if (e) openPreview(e.name); return; }
-  if (k === 'Escape') { state.sel.clear(); state.focus = null; refreshSel(); renderPreview(); return; }
+  if (k === 'Escape') { p.sel.clear(); p.focus = null; refreshSel(p); renderPreview(); return; }
   if (k === 'ArrowDown' || k === 'ArrowUp' || k === 'ArrowRight' || k === 'ArrowLeft') {
     ev.preventDefault();
     let step = k === 'ArrowDown' || k === 'ArrowRight' ? 1 : -1;
     if (state.view === 'grid' && (k === 'ArrowDown' || k === 'ArrowUp')) {
-      const wrap = $('.grid-wrap');
+      const wrap = p.files.querySelector('.grid-wrap');
       const cols = wrap ? getComputedStyle(wrap).gridTemplateColumns.split(' ').length : 1;
       step *= cols;
     } else if (state.view === 'list' && (k === 'ArrowLeft' || k === 'ArrowRight')) return;
@@ -1105,48 +1285,60 @@ function onKey(ev) {
   }
   if (k.length === 1 && !ctrl && !ev.altKey) {
     // Skok do pliku po pierwszej literze
-    const list = visible();
-    const start = list.findIndex((e) => state.sel.has(e.name));
-    const lower = k.toLowerCase();
-    const hit = [...list.slice(start + 1), ...list.slice(0, start + 1)].find((e) => e.name.toLowerCase().startsWith(lower));
+    const list = visible(p);
+    const start = list.findIndex((e) => p.sel.has(e.name));
+    const hit = [...list.slice(start + 1), ...list.slice(0, start + 1)].find((e) => e.name.toLowerCase().startsWith(lk));
     if (hit) selectAndShow(hit.name);
   }
 }
 
 function moveSel(step, extend) {
-  const list = visible();
+  const p = P();
+  const list = visible(p);
   if (!list.length) return;
-  const cur = state.focus ? list.findIndex((e) => e.name === state.focus) : -1;
+  const cur = p.focus ? list.findIndex((e) => e.name === p.focus) : -1;
   const next = list[Math.max(0, Math.min(list.length - 1, cur < 0 ? 0 : cur + step))];
-  if (extend) { state.sel.add(next.name); state.focus = next.name; refreshSel(); renderPreview(); }
+  if (extend) { p.sel.add(next.name); p.focus = next.name; refreshSel(p); renderPreview(); }
   else selectAndShow(next.name);
-  document.querySelector(`[data-name="${CSS.escape(next.name)}"]`)?.scrollIntoView({ block: 'nearest' });
+  p.files.querySelector(`[data-name="${CSS.escape(next.name)}"]`)?.scrollIntoView({ block: 'nearest' });
 }
 function selectAndShow(name) {
-  state.sel = new Set([name]); state.anchor = name; state.focus = name;
-  refreshSel(); renderPreview();
-  document.querySelector(`[data-name="${CSS.escape(name)}"]`)?.scrollIntoView({ block: 'nearest' });
+  const p = P();
+  p.sel = new Set([name]); p.anchor = name; p.focus = name;
+  refreshSel(p); renderPreview();
+  p.files.querySelector(`[data-name="${CSS.escape(name)}"]`)?.scrollIntoView({ block: 'nearest' });
 }
 
 /* ============================================================
    Start
    ============================================================ */
+async function tryOpen(id, p) {
+  const r = state.roots.find((x) => x.id === id);
+  if (!r) return false;
+  try {
+    const perm = r.handle.queryPermission ? await r.handle.queryPermission({ mode: 'readwrite' }) : 'granted';
+    if (perm !== 'granted') return false;
+    await openRoot(r.id, p);
+    return true;
+  } catch { return false; }
+}
+
 async function init() {
   bind();
   await loadRoots();
-  render();
+  if (state.dual) state.preview = false;
+  renderAll();
   renderPreview();
-  // Automatycznie otwórz ostatni folder, jeśli zgoda nadal obowiązuje
-  const last = state.roots.find((r) => r.id === localStorage.getItem('lastRoot')) || (DEMO ? state.roots[0] : null);
-  if (last) {
-    try {
-      const p = last.handle.queryPermission ? await last.handle.queryPermission({ mode: 'readwrite' }) : 'granted';
-      if (p === 'granted') await openRoot(last.id);
-    } catch { /* uchwyt nieaktualny */ }
+  // Automatycznie otwórz ostatnie miejsca, jeśli zgoda nadal obowiązuje
+  const first = localStorage.getItem('lastRoot') || (DEMO ? state.roots[0]?.id : null);
+  if (first) await tryOpen(first, panes[0]);
+  if (state.dual) {
+    const second = localStorage.getItem('lastRoot1') || first;
+    if (second) await tryOpen(second, panes[1]);
   }
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }
 }
 init();
-window.__pliki = { state, actions, Google }; // do diagnostyki w konsoli
+window.__pliki = { state, panes, actions, Google }; // do diagnostyki w konsoli

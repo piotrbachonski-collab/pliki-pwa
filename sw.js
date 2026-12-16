@@ -1,5 +1,5 @@
 // Service worker: aplikacja działa offline (zasoby z pamięci podręcznej, aktualizowane w tle)
-const CACHE = 'pliki-v1';
+const CACHE = 'pliki-v2';
 const ASSETS = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/maskable-512.png'];
 
