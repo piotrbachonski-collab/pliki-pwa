@@ -1,0 +1,46 @@
+# Pliki – menedżer plików dla Chromebooka (PWA)
+
+Aplikacja w czystym HTML/CSS/JS (bez kompilacji). Działa w Chrome na ChromeOS, Windows, macOS i Linuksie.
+
+## Funkcje
+- Przeglądanie folderów z dysku (File System Access API) – „Miejsca” są zapamiętywane
+- Widok listy i siatki (miniatury zdjęć), sortowanie, wyszukiwanie w folderze
+- Podgląd: obrazy, PDF, wideo, audio, tekst/kod – z edycją i zapisem plików tekstowych
+- Nowy folder, nowy plik, kopiuj/wytnij/wklej, zmiana nazwy, usuwanie, pobieranie
+- Przeciąganie plików z innych aplikacji i przenoszenie do folderów metodą „przeciągnij i upuść”
+- Menu kontekstowe (prawy przycisk / długie przytrzymanie w trybie tabletu), jasny i ciemny motyw
+- Działa offline (service worker), instaluje się jako aplikacja
+
+### Google
+- **Tryb szybki** (bez konfiguracji): „Nowy dokument / arkusz / prezentacja / formularz” otwiera nowy plik na zalogowanym koncie Google.
+- **Po połączeniu z Google** (własny identyfikator klienta OAuth, zakres `drive.file`):
+  - nadawanie nazwy nowemu plikowi i wybór folderu na Dysku,
+  - zapis **skrótu** (`*.gdoc.html` itp.) w bieżącym lokalnym folderze – dwuklik otwiera dokument,
+  - **„Otwórz jako Dokument Google”** – konwersja .docx/.odt/.txt/.md → Dokument, .xlsx/.csv → Arkusz, .pptx → Prezentacja,
+  - lista ostatnio utworzonych plików w panelu bocznym.
+
+## Skróty klawiszowe
+| Klawisz | Działanie |
+|---|---|
+| Enter / dwuklik | Otwórz |
+| Spacja | Podgląd |
+| Ctrl+C / Ctrl+X / Ctrl+V | Kopiuj / wytnij / wklej |
+| F2 lub Ctrl+Enter | Zmień nazwę |
+| Delete lub Alt+Backspace | Usuń |
+| Alt+↑ lub Backspace | Folder wyżej |
+| Ctrl+Shift+N | Nowy folder |
+| Ctrl+F | Szukaj |
+| Ctrl+P | Panel podglądu |
+| Ctrl+S | Zapisz edytowany plik |
+
+## Uruchomienie
+Aplikacja musi być serwowana przez HTTPS (lub `localhost`). Najprościej: GitHub Pages
+(wgraj zawartość folderu do repozytorium → Settings → Pages → gałąź `main`).
+Następnie otwórz adres w Chrome i kliknij ikonę „Zainstaluj” w pasku adresu.
+
+Lokalnie: `python3 -m http.server 8000` i `http://localhost:8000` (`?demo` dodaje folder testowy w pamięci przeglądarki).
+
+## Uwagi
+- Chrome nie pozwala wybrać niektórych folderów systemowych (np. całego katalogu domowego) – wybierz podfolder.
+- Po ponownym uruchomieniu Chrome może poprosić o ponowne zezwolenie na dostęp do folderu (kliknij go na liście „Miejsca”).
+- Pliki usuwane są trwale (API przeglądarki nie daje dostępu do kosza systemu).
