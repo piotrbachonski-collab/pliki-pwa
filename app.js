@@ -1679,7 +1679,7 @@ function contextItems() {
   return [
     { label: 'Otwórz', run: () => openEntry(one), disabled: !one, kbd: 'Enter' },
     { label: 'Podgląd w oknie', run: () => togglePreviewWindow(true), disabled: !one, kbd: 'Spacja' },
-    ...(one && !one.isDir && !isGoogle(one.kind) ? [{ label: 'Otwórz w nowej karcie', run: () => openInTab(one) }] : []),
+    ...(one && !one.isDir && !isGoogle(one.kind) && !Google.officeTarget(one) ? [{ label: 'Otwórz w nowej karcie', run: () => openInTab(one) }] : []),
     ...(one?.isDir && state.dual ? [{ label: 'Otwórz w drugim panelu', run: () => openInOther(one) }] : []),
     ...(one ? pinItems(P().rootId, [...P().stack.slice(1).map((s) => s.name), one.name], [P(), one.name]) : []),
     ...(one && Google.officeTarget(one) ? [{ label: 'Otwórz w ' + Google.officeApp[Google.officeTarget(one)], icon: icon(one.kind, 20), run: () => Google.openOffice(one) }] : []),
