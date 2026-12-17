@@ -1,5 +1,5 @@
-// Service worker: aplikacja działa offline (zasoby z pamięci podręcznej, aktualizowane w tle)
-const CACHE = 'pliki-v3';
+// Service worker: najpierw sieć (zawsze najnowsza wersja), pamięć podręczna tylko bez internetu
+const CACHE = 'pliki-v4';
 const ASSETS = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest',
   'icons/icon.svg', 'common.js', 'office.js', 'thumbs.js', 'preview.html', 'preview.js', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/maskable-512.png'];
 
@@ -14,9 +14,14 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
-  e.respondWith(caches.open(CACHE).then(async (cache) => {
-    const cached = await cache.match(e.request, { ignoreSearch: true });
-    const fresh = fetch(e.request).then((r) => { if (r.ok) cache.put(e.request, r.clone()); return r; }).catch(() => cached);
-    return cached || fresh;
-  }));
+  e.respondWith((async () => {
+    const cache = await caches.open(CACHE);
+    try {
+      const r = await fetch(e.request, { cache: 'no-cache' });
+      if (r.ok) cache.put(e.request, r.clone());
+      return r;
+    } catch {
+      return (await cache.match(e.request, { ignoreSearch: true })) || Response.error();
+    }
+  })());
 });
