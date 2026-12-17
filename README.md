@@ -5,7 +5,7 @@ Aplikacja w czystym HTML/CSS/JS (bez kompilacji). Działa w Chrome na ChromeOS, 
 ## Funkcje
 - **Ekran Start** (jak „Strona główna” w Eksploratorze Windows): przypięte foldery, miejsca i ostatnie pliki
 - **Drzewo folderów** w panelu bocznym – rozwijane podfoldery (strzałka lub ←/→), zaznacza bieżący folder
-- **Przypinanie folderów** osobno do panelu bocznego i do ekranu Start (prawy przycisk → Przypnij do panelu bocznego / Przypnij do Startu)
+- **Przypinanie folderów i plików** osobno do panelu bocznego i do ekranu Start (prawy przycisk → Przypnij do panelu bocznego / Przypnij do Startu)
 - **Odświeżanie** – przycisk na górnym pasku lub Ctrl+R
 - **Sortowanie** według nazwy, typu, daty modyfikacji lub rozmiaru – przycisk w pasku, w obu widokach
 - Pliki Google otwierane w zainstalowanej aplikacji Dokumenty Google, w osobnym oknie albo w karcie (wybór w „Połączenie z Google”)

@@ -301,23 +301,28 @@ async function addRoot() {
    ============================================================ */
 // Dwie osobne listy: „pins” – panel boczny, „favs” – ekran Start
 const LISTS = { pins: 'panelu bocznego', favs: 'Startu' };
-const savePins = (list) => idb.set(list, state[list].map(({ id, name, rootId, path, handle }) => ({ id, name, rootId, path, handle })));
+const FROM = { pins: 'z panelu bocznego', favs: 'ze Startu' };
+const savePins = (list) => idb.set(list, state[list].map(({ id, name, rootId, path, handle, file, kind, dir, dirName }) => ({ id, name, rootId, path, handle, file, kind, dir, dirName })));
 const saveRecent = () => idb.set('recent', state.recent);
-const pinColor = (pin) => folderColors[pin.rootId + ':' + pin.path.join('/')] || null;
+const pinColor = (pin) => (pin.file ? null : folderColors[pin.rootId + ':' + pin.path.join('/')] || null);
+const pinIcon = (pin, size) => (pin.file ? icon(pin.kind || 'file', size) : icon('folder', size, '', pinColor(pin)));
 const rootName = (id) => state.roots.find((r) => r.id === id)?.name || '';
 const pathLabel = (rootId, path) => [rootName(rootId), ...path].filter(Boolean).join(' › ');
 const isPinned = (list, rootId, path) => state[list].some((x) => x.rootId === rootId && x.path.join('/') === path.join('/'));
 const refreshPinViews = () => { renderPins(); shown().forEach((q) => { if (!cwd(q)) renderPane(q); }); };
 
-// Przypnij folder z bieżącego panelu (name = podfolder) albo z drzewa (loc = {rootId, path, handle, name})
+// Przypnij folder lub plik z bieżącego panelu (name = element) albo z drzewa / innej listy (loc = {rootId, path, handle, name, …})
 async function pinFolder(list, p, name, loc = null) {
   const path = loc ? loc.path : [...p.stack.slice(1).map((s) => s.name), ...(name ? [name] : [])];
   const rootId = loc ? loc.rootId : p.rootId;
-  const handle = loc ? loc.handle : name ? byName(name, p)?.handle : cwd(p);
+  const e = !loc && name ? byName(name, p) : null;
+  const handle = loc ? loc.handle : name ? e?.handle : cwd(p);
   const label = loc ? loc.name : name || p.stack.at(-1).name;
   if (!handle) return;
-  if (isPinned(list, rootId, path)) return toast(`Ten folder jest już przypięty do ${LISTS[list]}`);
-  state[list].push({ id: String(Date.now()), name: label, rootId, path, handle });
+  if (isPinned(list, rootId, path)) return toast(`„${label}” jest już przypięty do ${LISTS[list]}`);
+  const extra = loc?.file ? { file: true, kind: loc.kind, dir: loc.dir, dirName: loc.dirName }
+    : e && !e.isDir ? { file: true, kind: e.kind, dir: cwd(p), dirName: p.stack.at(-1)?.name } : {};
+  state[list].push({ id: String(Date.now()), name: label, rootId, path, handle, ...extra });
   await savePins(list);
   refreshPinViews();
   toast(`Przypięto „${label}” do ${LISTS[list]}`);
@@ -334,7 +339,7 @@ async function unpin(list, id) {
 }
 async function renamePin(list, id) {
   const pin = state[list].find((x) => x.id === id); if (!pin) return;
-  const v = await ask({ title: 'Zmień nazwę przypiętego folderu', text: 'Nazwa widoczna tylko w aplikacji – folder na dysku pozostanie bez zmian.', label: 'Nazwa', value: pin.name, ok: 'Zmień' });
+  const v = await ask({ title: pin.file ? 'Zmień nazwę przypiętego pliku' : 'Zmień nazwę przypiętego folderu', text: `Nazwa widoczna tylko w aplikacji – ${pin.file ? 'plik' : 'folder'} na dysku pozostanie bez zmian.`, label: 'Nazwa', value: pin.name, ok: 'Zmień' });
   if (!v?.value) return;
   pin.name = v.value;
   await savePins(list);
@@ -354,7 +359,7 @@ const PIN_ICON = '<svg viewBox="0 0 24 24" width="20" height="20"><path d="M16 9
 // Pozycje menu „przypnij/odepnij” dla folderu
 function pinItems(rootId, path, pinArgs) {
   return Object.keys(LISTS).map((list) => isPinned(list, rootId, path)
-    ? { label: `Odepnij z ${LISTS[list]}`, icon: PIN_ICON, run: () => unpinPath(list, rootId, path) }
+    ? { label: `Odepnij ${FROM[list]}`, icon: PIN_ICON, run: () => unpinPath(list, rootId, path) }
     : { label: `Przypnij do ${LISTS[list]}`, icon: PIN_ICON, run: () => pinFolder(list, ...pinArgs) });
 }
 function pinMenu(list, id, x, y) {
@@ -362,22 +367,29 @@ function pinMenu(list, id, x, y) {
   const otherList = list === 'pins' ? 'favs' : 'pins';
   showMenu(x, y, [
     { label: 'Otwórz', run: () => openPin(list, id) },
+    ...(pin.file ? [{ label: 'Pokaż w folderze', run: () => openPin(list, id, P(), true) }] : []),
     ...(state.dual ? [{ label: 'Otwórz w drugim panelu', run: () => openPin(list, id, other()) }] : []),
     '-',
     { label: 'Zmień nazwę…', run: () => renamePin(list, id) },
-    { label: 'Kolor…', icon: icon('folder', 20, '', pinColor(pin)), run: () => colorPin(list, id) },
+    ...(pin.file ? [] : [{ label: 'Kolor…', icon: icon('folder', 20, '', pinColor(pin)), run: () => colorPin(list, id) }]),
     '-',
     isPinned(otherList, pin.rootId, pin.path)
-      ? { label: `Odepnij z ${LISTS[otherList]}`, icon: PIN_ICON, run: () => unpinPath(otherList, pin.rootId, pin.path) }
+      ? { label: `Odepnij ${FROM[otherList]}`, icon: PIN_ICON, run: () => unpinPath(otherList, pin.rootId, pin.path) }
       : { label: `Przypnij też do ${LISTS[otherList]}`, icon: PIN_ICON, run: () => pinFolder(otherList, null, null, pin) },
-    { label: `Odepnij z ${LISTS[list]}`, run: () => unpin(list, id) },
+    { label: `Odepnij ${FROM[list]}`, run: () => unpin(list, id) },
   ]);
 }
-const openPin = (list, id, p = P()) => {
+async function openPin(list, id, p = P(), reveal = false) {
   const pin = state[list].find((x) => x.id === id); if (!pin) return;
   setActive(p.i);
-  return navigateTo(p, pin.rootId, pin.path, pin.handle, pin.name);
-};
+  if (!pin.file) return navigateTo(p, pin.rootId, pin.path, pin.handle, pin.name);
+  const fname = pin.path.at(-1);
+  if (!reveal && isGoogle(pin.kind)) return openGoogle({ name: fname, kind: pin.kind, handle: pin.handle });
+  await navigateTo(p, pin.rootId, pin.path.slice(0, -1), pin.dir, pin.dirName, fname);
+  const e = byName(fname, p);
+  if (!e) return toast(`Nie znaleziono pliku „${fname}” – mógł zostać przeniesiony lub usunięty`);
+  if (!reveal) openEntry(e, p);
+}
 
 // Przejdź do folderu: odbuduj ścieżkę od miejsca głównego (żeby działał przycisk „W górę”)
 async function navigateTo(p, rootId, path, fallback, fallbackName, selectName) {
@@ -427,7 +439,7 @@ async function openRecent(i) {
 function homeHtml(p) {
   if (!('showDirectoryPicker' in window)) return welcomeHtml(p);
   const pins = state.favs.map((x) => `<div class="home-tile" role="button" tabindex="0" data-pin="${x.id}" title="${esc(pathLabel(x.rootId, x.path))}">
-      ${icon('folder', 40, '', pinColor(x))}<div><b>${esc(x.name)}</b><small>${esc(pathLabel(x.rootId, x.path.slice(0, -1)) || 'Przypięty folder')}</small></div></div>`).join('');
+      ${pinIcon(x, 40)}<div><b>${esc(x.name)}</b><small>${esc(pathLabel(x.rootId, x.path.slice(0, -1)) || (x.file ? 'Przypięty plik' : 'Przypięty folder'))}</small></div></div>`).join('');
   const roots = state.roots.map((r) => `<div class="home-tile" role="button" tabindex="0" data-home-root="${r.id}">
       ${icon('folder', 40, '', rootColor(r.id))}<div><b>${esc(r.name)}</b><small>Miejsce</small></div></div>`).join('') +
     `<div class="home-tile add" role="button" tabindex="0" data-welcome="add"><svg viewBox="0 0 24 24" width="40" height="40"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg><div><b>Dodaj folder</b><small>z Chromebooka</small></div></div>`;
@@ -436,8 +448,8 @@ function homeHtml(p) {
       <div class="meta loc">${esc(pathLabel(r.rootId, r.path) || r.dirName || '')}</div>
       <div class="meta">${fmtDate(r.time)}</div></div>`).join('');
   return `<div class="home">
-    <section><h2>Przypięte foldery</h2>
-      ${pins ? `<div class="home-grid">${pins}</div>` : '<p class="hint">Kliknij folder prawym przyciskiem i wybierz „Przypnij do Startu”.</p>'}</section>
+    <section><h2>Przypięte</h2>
+      ${pins ? `<div class="home-grid">${pins}</div>` : '<p class="hint">Kliknij folder lub plik prawym przyciskiem i wybierz „Przypnij do Startu”.</p>'}</section>
     <section><h2>Miejsca</h2><div class="home-grid">${roots}</div></section>
     <section><h2>Ostatnie pliki</h2>
       ${recent ? `<div class="home-list">${recent}</div>` : '<p class="hint">Tu pojawią się pliki, które otworzysz lub obejrzysz w podglądzie.</p>'}</section>
@@ -450,7 +462,7 @@ function renderPins() {
   $('#homeNav').classList.toggle('active', !cwd(p));
   $('#pinsTitle').hidden = !state.pins.length;
   $('#pins').innerHTML = state.pins.map((x) => `<li><div class="nav-item ${cwd(p) && x.rootId + ':' + x.path.join('/') === curKey ? 'active' : ''}" role="button" tabindex="0" data-pinned="${x.id}" title="${esc(pathLabel(x.rootId, x.path))}">
-      ${icon('folder', 20, '', pinColor(x))}<span class="label">${esc(x.name)}</span>
+      ${pinIcon(x, 20)}<span class="label">${esc(x.name)}</span>
       <button class="x" data-unpin="${x.id}" title="Odepnij" aria-label="Odepnij">✕</button></div></li>`).join('');
 }
 
@@ -1507,7 +1519,7 @@ function contextItems() {
     { label: 'Podgląd w oknie', run: () => togglePreviewWindow(true), disabled: !one, kbd: 'Spacja' },
     ...(one && !one.isDir && !isGoogle(one.kind) ? [{ label: 'Otwórz w nowej karcie', run: () => openInTab(one) }] : []),
     ...(one?.isDir && state.dual ? [{ label: 'Otwórz w drugim panelu', run: () => openInOther(one) }] : []),
-    ...(one?.isDir ? pinItems(P().rootId, [...P().stack.slice(1).map((s) => s.name), one.name], [P(), one.name]) : []),
+    ...(one ? pinItems(P().rootId, [...P().stack.slice(1).map((s) => s.name), one.name], [P(), one.name]) : []),
     ...(target ? [{ label: 'Otwórz jako ' + Google.types[target].short, icon: icon(target === 'document' ? 'gdoc' : target === 'spreadsheet' ? 'gsheet' : 'gslide', 20), run: () => Google.convert(one) }] : []),
     '-',
     { label: 'Kopiuj', run: actions.copy, kbd: 'Ctrl+C' },
