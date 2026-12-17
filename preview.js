@@ -98,7 +98,8 @@ const noPreview = (d) => `<div class="qv-center">${icon(d.kind, 120)}<p>Brak pod
 // Pliki Google: osobne okno zamiast karty (ustawienie z „Połączenia z Google”)
 $('#qvActions').addEventListener('click', (ev) => {
   const a = ev.target.closest('a[href^="https://"]');
-  if (!a || localStorage.getItem('gWindow') === '0') return;
+  const mode = localStorage.getItem('gWindow');
+  if (!a || !(mode === '1' || mode === 'window')) return; // w trybie aplikacji/karty – zwykły link
   ev.preventDefault();
   window.open(a.href, '_blank', 'popup,width=1280,height=880');
 });

@@ -42,7 +42,8 @@ const state = {
   dual: localStorage.getItem('dual') === '1',
   active: 0,          // indeks aktywnego panelu
   drag: null,         // {pane, names} podczas przeciągania z aplikacji
-  pins: [],           // przypięte foldery: [{id, name, rootId, path:[...], handle}]
+  pins: [],           // przypięte do panelu bocznego: [{id, name, rootId, path:[...], handle}]
+  favs: [],           // przypięte do ekranu Start
   recent: [],         // ostatnio otwierane pliki
 };
 
@@ -240,6 +241,7 @@ function setActive(i) {
   state.active = i;
   panes.forEach((p) => p.root.classList.toggle('active', p.i === i));
   renderRoots();
+  revealInTree();
   updateUi();
   renderPreview();
 }
@@ -272,6 +274,10 @@ async function toggleDual() {
 async function loadRoots() {
   state.roots = (await idb.get('roots')) || [];
   state.pins = (await idb.get('pins')) || [];
+  const favs = await idb.get('favs');
+  // Dawniej jedna lista dla panelu i Startu – przy pierwszym uruchomieniu skopiuj ją na Start
+  state.favs = favs || state.pins.map((x) => ({ ...x, id: x.id + 'f' }));
+  if (!favs) await savePins('favs');
   state.recent = (await idb.get('recent')) || [];
   if (DEMO && navigator.storage?.getDirectory) {
     state.roots.unshift({ id: 'opfs', name: 'Pamięć aplikacji', handle: await navigator.storage.getDirectory(), temp: true });
@@ -293,40 +299,49 @@ async function addRoot() {
 /* ============================================================
    Przypięte foldery, ostatnie pliki, ekran Start
    ============================================================ */
-const savePins = () => idb.set('pins', state.pins.map(({ id, name, rootId, path, handle }) => ({ id, name, rootId, path, handle })));
+// Dwie osobne listy: „pins” – panel boczny, „favs” – ekran Start
+const LISTS = { pins: 'panelu bocznego', favs: 'Startu' };
+const savePins = (list) => idb.set(list, state[list].map(({ id, name, rootId, path, handle }) => ({ id, name, rootId, path, handle })));
 const saveRecent = () => idb.set('recent', state.recent);
 const pinColor = (pin) => folderColors[pin.rootId + ':' + pin.path.join('/')] || null;
 const rootName = (id) => state.roots.find((r) => r.id === id)?.name || '';
 const pathLabel = (rootId, path) => [rootName(rootId), ...path].filter(Boolean).join(' › ');
+const isPinned = (list, rootId, path) => state[list].some((x) => x.rootId === rootId && x.path.join('/') === path.join('/'));
+const refreshPinViews = () => { renderPins(); shown().forEach((q) => { if (!cwd(q)) renderPane(q); }); };
 
-async function pinFolder(p, name) {
-  const path = [...p.stack.slice(1).map((s) => s.name), ...(name ? [name] : [])];
-  const handle = name ? byName(name, p)?.handle : cwd(p);
+// Przypnij folder z bieżącego panelu (name = podfolder) albo z drzewa (loc = {rootId, path, handle, name})
+async function pinFolder(list, p, name, loc = null) {
+  const path = loc ? loc.path : [...p.stack.slice(1).map((s) => s.name), ...(name ? [name] : [])];
+  const rootId = loc ? loc.rootId : p.rootId;
+  const handle = loc ? loc.handle : name ? byName(name, p)?.handle : cwd(p);
+  const label = loc ? loc.name : name || p.stack.at(-1).name;
   if (!handle) return;
-  if (state.pins.some((x) => x.rootId === p.rootId && x.path.join('/') === path.join('/'))) return toast('Ten folder jest już przypięty');
-  state.pins.push({ id: String(Date.now()), name: name || p.stack.at(-1).name, rootId: p.rootId, path, handle });
-  await savePins();
-  renderPins();
-  shown().forEach((q) => { if (!cwd(q)) renderPane(q); });
-  toast(`Przypięto „${name || p.stack.at(-1).name}”`);
+  if (isPinned(list, rootId, path)) return toast(`Ten folder jest już przypięty do ${LISTS[list]}`);
+  state[list].push({ id: String(Date.now()), name: label, rootId, path, handle });
+  await savePins(list);
+  refreshPinViews();
+  toast(`Przypięto „${label}” do ${LISTS[list]}`);
 }
-async function unpin(id) {
-  state.pins = state.pins.filter((x) => x.id !== id);
-  await savePins();
-  renderPins();
-  shown().forEach((q) => { if (!cwd(q)) renderPane(q); });
+async function unpinPath(list, rootId, path) {
+  state[list] = state[list].filter((x) => !(x.rootId === rootId && x.path.join('/') === path.join('/')));
+  await savePins(list);
+  refreshPinViews();
 }
-async function renamePin(id) {
-  const pin = state.pins.find((x) => x.id === id); if (!pin) return;
+async function unpin(list, id) {
+  state[list] = state[list].filter((x) => x.id !== id);
+  await savePins(list);
+  refreshPinViews();
+}
+async function renamePin(list, id) {
+  const pin = state[list].find((x) => x.id === id); if (!pin) return;
   const v = await ask({ title: 'Zmień nazwę przypiętego folderu', text: 'Nazwa widoczna tylko w aplikacji – folder na dysku pozostanie bez zmian.', label: 'Nazwa', value: pin.name, ok: 'Zmień' });
   if (!v?.value) return;
   pin.name = v.value;
-  await savePins();
-  renderPins();
-  shown().forEach((q) => { if (!cwd(q)) renderPane(q); });
+  await savePins(list);
+  refreshPinViews();
 }
-async function colorPin(id) {
-  const pin = state.pins.find((x) => x.id === id); if (!pin) return;
+async function colorPin(list, id) {
+  const pin = state[list].find((x) => x.id === id); if (!pin) return;
   const k = pin.rootId + ':' + pin.path.join('/');
   const c = await pickColor(`Kolor folderu „${pin.name}”`, folderColors[k]);
   if (c === undefined) return;
@@ -335,20 +350,31 @@ async function colorPin(id) {
   renderPins();
   shown().forEach(renderPane);
 }
-function pinMenu(id, x, y) {
-  const pin = state.pins.find((q) => q.id === id); if (!pin) return;
+const PIN_ICON = '<svg viewBox="0 0 24 24" width="20" height="20"><path d="M16 9V4h1V2H7v2h1v5l-2 2v2h5.2v7h1.6v-7H18v-2z"/></svg>';
+// Pozycje menu „przypnij/odepnij” dla folderu
+function pinItems(rootId, path, pinArgs) {
+  return Object.keys(LISTS).map((list) => isPinned(list, rootId, path)
+    ? { label: `Odepnij z ${LISTS[list]}`, icon: PIN_ICON, run: () => unpinPath(list, rootId, path) }
+    : { label: `Przypnij do ${LISTS[list]}`, icon: PIN_ICON, run: () => pinFolder(list, ...pinArgs) });
+}
+function pinMenu(list, id, x, y) {
+  const pin = state[list].find((q) => q.id === id); if (!pin) return;
+  const otherList = list === 'pins' ? 'favs' : 'pins';
   showMenu(x, y, [
-    { label: 'Otwórz', run: () => openPin(id) },
-    ...(state.dual ? [{ label: 'Otwórz w drugim panelu', run: () => openPin(id, other()) }] : []),
+    { label: 'Otwórz', run: () => openPin(list, id) },
+    ...(state.dual ? [{ label: 'Otwórz w drugim panelu', run: () => openPin(list, id, other()) }] : []),
     '-',
-    { label: 'Zmień nazwę…', run: () => renamePin(id) },
-    { label: 'Kolor…', icon: icon('folder', 20, '', pinColor(pin)), run: () => colorPin(id) },
+    { label: 'Zmień nazwę…', run: () => renamePin(list, id) },
+    { label: 'Kolor…', icon: icon('folder', 20, '', pinColor(pin)), run: () => colorPin(list, id) },
     '-',
-    { label: 'Odepnij', run: () => unpin(id) },
+    isPinned(otherList, pin.rootId, pin.path)
+      ? { label: `Odepnij z ${LISTS[otherList]}`, icon: PIN_ICON, run: () => unpinPath(otherList, pin.rootId, pin.path) }
+      : { label: `Przypnij też do ${LISTS[otherList]}`, icon: PIN_ICON, run: () => pinFolder(otherList, null, null, pin) },
+    { label: `Odepnij z ${LISTS[list]}`, run: () => unpin(list, id) },
   ]);
 }
-const openPin = (id, p = P()) => {
-  const pin = state.pins.find((x) => x.id === id); if (!pin) return;
+const openPin = (list, id, p = P()) => {
+  const pin = state[list].find((x) => x.id === id); if (!pin) return;
   setActive(p.i);
   return navigateTo(p, pin.rootId, pin.path, pin.handle, pin.name);
 };
@@ -400,7 +426,7 @@ async function openRecent(i) {
 
 function homeHtml(p) {
   if (!('showDirectoryPicker' in window)) return welcomeHtml(p);
-  const pins = state.pins.map((x) => `<div class="home-tile" role="button" tabindex="0" data-pin="${x.id}" title="${esc(pathLabel(x.rootId, x.path))}">
+  const pins = state.favs.map((x) => `<div class="home-tile" role="button" tabindex="0" data-pin="${x.id}" title="${esc(pathLabel(x.rootId, x.path))}">
       ${icon('folder', 40, '', pinColor(x))}<div><b>${esc(x.name)}</b><small>${esc(pathLabel(x.rootId, x.path.slice(0, -1)) || 'Przypięty folder')}</small></div></div>`).join('');
   const roots = state.roots.map((r) => `<div class="home-tile" role="button" tabindex="0" data-home-root="${r.id}">
       ${icon('folder', 40, '', rootColor(r.id))}<div><b>${esc(r.name)}</b><small>Miejsce</small></div></div>`).join('') +
@@ -411,7 +437,7 @@ function homeHtml(p) {
       <div class="meta">${fmtDate(r.time)}</div></div>`).join('');
   return `<div class="home">
     <section><h2>Przypięte foldery</h2>
-      ${pins ? `<div class="home-grid">${pins}</div>` : '<p class="hint">Kliknij folder prawym przyciskiem i wybierz „Przypnij do panelu i Startu”.</p>'}</section>
+      ${pins ? `<div class="home-grid">${pins}</div>` : '<p class="hint">Kliknij folder prawym przyciskiem i wybierz „Przypnij do Startu”.</p>'}</section>
     <section><h2>Miejsca</h2><div class="home-grid">${roots}</div></section>
     <section><h2>Ostatnie pliki</h2>
       ${recent ? `<div class="home-list">${recent}</div>` : '<p class="hint">Tu pojawią się pliki, które otworzysz lub obejrzysz w podglądzie.</p>'}</section>
@@ -543,7 +569,8 @@ async function loadDir(p = P(), select) {
   if (!p.focus || !p.sel.has(p.focus)) p.focus = [...p.sel][0] || null;
   renderPane(p);
   updateUi();
-  if (p === P()) renderPreview();
+  syncTreeFrom(p);
+  if (p === P()) { renderPreview(); renderRoots(); revealInTree(p); }
   if (select?.[0]) p.files.querySelector(`[data-name="${CSS.escape(select[0])}"]`)?.scrollIntoView({ block: 'nearest' });
 }
 
@@ -694,13 +721,139 @@ function welcomeHtml(p) {
   </div>`;
 }
 
+/* ---------- drzewo folderów w panelu bocznym ---------- */
+const tree = {
+  open: new Set(JSON.parse(localStorage.getItem('treeOpen') || '[]')),
+  kids: new Map(),     // klucz → [nazwy podfolderów]
+  handles: new Map(),  // klucz → uchwyt folderu
+  loading: new Set(),
+};
+const treeKey = (rootId, path) => rootId + ':' + path.join('/');
+const parseKey = (k) => { const i = k.indexOf(':'); const rest = k.slice(i + 1); return { rootId: k.slice(0, i), path: rest ? rest.split('/') : [] }; };
+const saveTreeOpen = () => localStorage.setItem('treeOpen', JSON.stringify([...tree.open]));
+const collator = new Intl.Collator('pl', { numeric: true, sensitivity: 'base' });
+
+async function treeHandle(rootId, path) {
+  const k = treeKey(rootId, path);
+  if (tree.handles.has(k)) return tree.handles.get(k);
+  const r = state.roots.find((x) => x.id === rootId);
+  if (!r) throw new Error('Brak miejsca');
+  let h = r.handle;
+  for (const n of path) h = await h.getDirectoryHandle(n);
+  tree.handles.set(k, h);
+  return h;
+}
+async function loadKids(rootId, path, ask = false) {
+  const k = treeKey(rootId, path);
+  const r = state.roots.find((x) => x.id === rootId);
+  if (!r) return;
+  if (r.handle.queryPermission && (await r.handle.queryPermission({ mode: 'readwrite' })) !== 'granted') {
+    if (!ask || !(await verify(r.handle))) return;
+  }
+  tree.loading.add(k);
+  try {
+    const h = await treeHandle(rootId, path);
+    const names = [];
+    for await (const c of h.values()) if (c.kind === 'directory') { names.push(c.name); tree.handles.set(treeKey(rootId, [...path, c.name]), c); }
+    tree.kids.set(k, names.sort(collator.compare));
+  } catch { tree.kids.set(k, []); tree.handles.delete(k); }
+  tree.loading.delete(k);
+}
+// Wczytaj podfoldery wszystkich rozwiniętych węzłów (od najpłytszych), bez pytania o uprawnienia
+async function loadOpenTree() {
+  const keys = [...tree.open].map((k) => [k, parseKey(k)]).sort((a, b) => a[1].path.length - b[1].path.length);
+  for (const [k, { rootId, path }] of keys) if (!tree.kids.has(k)) await loadKids(rootId, path);
+  renderRoots();
+}
+async function toggleTree(k) {
+  if (tree.open.has(k)) { tree.open.delete(k); saveTreeOpen(); return renderRoots(); }
+  tree.open.add(k); saveTreeOpen();
+  renderRoots();
+  if (!tree.kids.has(k)) { const { rootId, path } = parseKey(k); await loadKids(rootId, path, true); renderRoots(); }
+}
+// Rozwiń drzewo do bieżącego folderu aktywnego panelu
+async function revealInTree(p = P()) {
+  if (!cwd(p) || !p.rootId) return;
+  const path = p.stack.slice(1).map((s) => s.name);
+  let changed = false;
+  for (let i = 0; i < path.length; i++) {
+    const k = treeKey(p.rootId, path.slice(0, i));
+    if (!tree.open.has(k)) { tree.open.add(k); changed = true; }
+    if (!tree.kids.has(k)) { await loadKids(p.rootId, path.slice(0, i)); changed = true; }
+  }
+  if (changed) { saveTreeOpen(); renderRoots(); }
+  document.querySelector('#roots .tree-row.active')?.scrollIntoView({ block: 'nearest' });
+}
+// Aktualizuj podfoldery w drzewie na podstawie wczytanego folderu
+function syncTreeFrom(p) {
+  if (!cwd(p) || !p.rootId) return;
+  const path = p.stack.slice(1).map((s) => s.name);
+  const k = treeKey(p.rootId, path);
+  if (!tree.kids.has(k) && !tree.open.has(k)) return;
+  const names = p.entries.filter((e) => e.isDir).map((e) => e.name).sort(collator.compare);
+  for (const e of p.entries) if (e.isDir) tree.handles.set(treeKey(p.rootId, [...path, e.name]), e.handle);
+  const prev = tree.kids.get(k);
+  if (prev && prev.join('\n') === names.join('\n')) return;
+  tree.kids.set(k, names);
+  renderRoots();
+}
+
+function treeNode(rootId, path, label, depth, curKey, isRoot) {
+  const k = treeKey(rootId, path);
+  const open = tree.open.has(k);
+  const kids = tree.kids.get(k);
+  const leaf = kids && !kids.length;
+  const color = isRoot ? rootColor(rootId) : folderColors[k] || null;
+  const chev = `<button class="tw ${open ? 'open' : ''}" data-tree-toggle="${esc(k)}" aria-label="${open ? 'Zwiń' : 'Rozwiń'}" ${leaf ? 'style="visibility:hidden"' : ''}><svg viewBox="0 0 24 24" width="18" height="18"><path d="M10 6L8.6 7.4 13.2 12l-4.6 4.6L10 18l6-6z"/></svg></button>`;
+  const row = `<div class="nav-item tree-row ${k === curKey ? 'active' : ''}" role="treeitem" aria-expanded="${open}" tabindex="0" style="--d:${depth}"
+      data-tree="${esc(k)}" ${isRoot ? `data-root="${rootId}"` : ''} title="${esc(pathLabel(rootId, path) || label)}">
+      ${chev}${icon('folder', 20, '', color)}<span class="label">${esc(label)}</span>
+      ${isRoot && !state.roots.find((r) => r.id === rootId)?.temp ? `<button class="x" data-unroot="${rootId}" title="Usuń z listy (pliki zostaną)" aria-label="Usuń z listy">✕</button>` : ''}
+    </div>`;
+  let children = '';
+  if (open) {
+    if (!kids) children = `<li><div class="nav-item tree-row muted" style="--d:${depth + 1}" data-tree-load="${esc(k)}" tabindex="0"><span class="label">${tree.loading.has(k) ? 'Wczytywanie…' : 'Kliknij, aby wczytać'}</span></div></li>`;
+    else children = kids.map((n) => treeNode(rootId, [...path, n], n, depth + 1, curKey, false)).join('');
+    children = `<ul role="group">${children}</ul>`;
+  }
+  return `<li>${row}${children}</li>`;
+}
+
 function renderRoots() {
   renderPins();
-  const activeRoot = cwd(P()) ? P().rootId : null;
-  $('#roots').innerHTML = state.roots.map((r) => `<li><div class="nav-item ${r.id === activeRoot ? 'active' : ''}" role="button" tabindex="0" data-root="${r.id}">
-      ${icon('folder', 20, '', rootColor(r.id))}<span class="label" title="${esc(r.name)}">${esc(r.name)}</span>
-      ${r.temp ? '' : `<button class="x" data-unroot="${r.id}" title="Usuń z listy (pliki zostaną)" aria-label="Usuń z listy">✕</button>`}
-    </div></li>`).join('');
+  const p = P();
+  const curKey = cwd(p) && p.rootId ? treeKey(p.rootId, p.stack.slice(1).map((s) => s.name)) : null;
+  $('#roots').innerHTML = state.roots.map((r) => treeNode(r.id, [], r.name, 0, curKey, true)).join('');
+}
+
+function treeMenu(k, x, y) {
+  const { rootId, path } = parseKey(k);
+  if (!path.length) return rootMenu(rootId, x, y);
+  const name = path.at(-1);
+  const loc = { rootId, path, name, handle: tree.handles.get(k) };
+  showMenu(x, y, [
+    { label: 'Otwórz', run: () => navigateTo(P(), rootId, path, loc.handle, name) },
+    ...(state.dual ? [{ label: 'Otwórz w drugim panelu', run: () => { setActive(1 - state.active); navigateTo(P(), rootId, path, loc.handle, name); } }] : []),
+    '-',
+    ...pinItems(rootId, path, [null, null, loc]),
+    { label: 'Kolor folderu…', icon: icon('folder', 20, '', folderColors[k]), run: async () => {
+      const c = await pickColor(`Kolor folderu „${name}”`, folderColors[k]);
+      if (c === undefined) return;
+      if (c) folderColors[k] = c; else delete folderColors[k];
+      saveColors(); renderRoots(); shown().forEach(renderPane);
+    } },
+  ]);
+}
+
+/* ---------- odświeżanie ---------- */
+async function refreshAll() {
+  const btn = $('#refreshBtn');
+  btn.classList.add('spin');
+  tree.kids.clear(); tree.handles.clear();
+  for (const p of shown()) { if (cwd(p)) await loadDir(p); else renderPane(p); }
+  await loadOpenTree();
+  renderPreview();
+  setTimeout(() => btn.classList.remove('spin'), 300);
 }
 
 // Odśwież tylko zaznaczenie (bez przebudowy listy – inaczej psuje się podwójne kliknięcie)
@@ -735,7 +888,7 @@ function updateUi() {
   const where = state.dual ? `<span>Panel ${state.active === 0 ? 'lewy' : 'prawy'}</span>` : '';
   $('#status').innerHTML = has
     ? `${where}<span>${visible(p).length} elem.</span>${sel.length ? `<span>Zaznaczono: ${sel.length}${total ? ' · ' + fmtSize(total) : ''}</span>` : ''}${state.clip ? `<span class="clip">Schowek: ${state.clip.items.length} (${state.clip.mode === 'cut' ? 'wycięte' : 'skopiowane'})</span>` : ''}`
-    : `${where}<span>Start · przypięte: ${state.pins.length} · miejsca: ${state.roots.length}</span>`;
+    : `${where}<span>Start · przypięte: ${state.favs.length} · miejsca: ${state.roots.length}</span>`;
 }
 
 /* ============================================================
@@ -930,8 +1083,21 @@ addEventListener('message', (ev) => {
 });
 
 /* ---------- pliki Google: osobne okno zamiast karty przeglądarki ---------- */
-const gWinFeatures = () => (localStorage.getItem('gWindow') === '0' ? undefined : 'popup,width=1280,height=880');
-const openGWin = (url) => window.open(url, '_blank', gWinFeatures());
+// Tryby: 'app' – zwykły link (ChromeOS przekaże go do zainstalowanej aplikacji Dokumenty Google),
+//        'window' – osobne okno bez kart, 'tab' – karta przeglądarki
+const G_MODES = { app: 'W aplikacji Dokumenty Google (jeśli zainstalowana)', window: 'W osobnym oknie', tab: 'W karcie przeglądarki' };
+const gMode = () => ({ '0': 'tab', '1': 'window', app: 'app', window: 'window', tab: 'tab' }[localStorage.getItem('gWindow')] || 'app');
+const gWinFeatures = () => (gMode() === 'window' ? 'popup,width=1280,height=880' : undefined);
+function openGWin(url) {
+  if (gMode() === 'app') {
+    // Puste okno „na zapas” zablokowałoby przekazanie linku do aplikacji Dokumenty
+    if (url === 'about:blank') return null;
+    const a = Object.assign(document.createElement('a'), { href: url, target: '_blank', rel: 'noopener' });
+    document.body.append(a); a.click(); a.remove();
+    return true;
+  }
+  return window.open(url, '_blank', gWinFeatures());
+}
 
 /* ---------- pliki Google: identyfikator z pliku lub z Dysku ---------- */
 const googleResolved = new Map();
@@ -961,7 +1127,8 @@ async function openGoogle(e) {
   let win = needLogin ? null : openGWin('about:blank');
   try {
     let g = await resolveGoogle(e, false);
-    if (!g.id && Google.connected && needLogin) g = await resolveGoogle(e, true);
+    let loggedIn = false;
+    if (!g.id && Google.connected && needLogin) { g = await resolveGoogle(e, true); loggedIn = true; }
     if (!g.found) {
       win?.close();
       if (!Google.connected) {
@@ -970,6 +1137,7 @@ async function openGoogle(e) {
       return;
     }
     if (win && !win.closed) win.location.href = g.url;
+    else if (loggedIn && gMode() === 'app') toast(`Znaleziono „${g.base}”`, { label: 'Otwórz', run: () => openGWin(g.url) });
     else if (!openGWin(g.url)) toast(`Gotowe: „${g.base}”`, { label: 'Otwórz', run: () => openGWin(g.url) });
   } catch (err) {
     win?.close();
@@ -1147,6 +1315,7 @@ const Google = {
   // Otwórz kartę: jeśli przeglądarka zablokuje okno, pokaż przycisk
   show(url, name, win) {
     if (win && !win.closed) { win.location.href = url; return; }
+    if (gMode() === 'app') { toast(`Utworzono „${name}”`, { label: 'Otwórz', run: () => openGWin(url) }); return; }
     const w = openGWin(url);
     if (!w) toast(`Utworzono „${name}”`, { label: 'Otwórz', run: () => openGWin(url) });
   },
@@ -1256,11 +1425,6 @@ function renderGoogleSide() {
   const st = $('#gState');
   st.textContent = Google.connected ? 'połączone' : 'szybki';
   st.classList.toggle('on', Google.connected);
-  const rec = Google.recent();
-  $('#gRecentTitle').hidden = !rec.length;
-  const kmap = { document: 'gdoc', spreadsheet: 'gsheet', presentation: 'gslide', form: 'gform' };
-  document.querySelectorAll('[data-gnew] .gdot').forEach((d) => { d.outerHTML = icon(kmap[d.parentElement.dataset.gnew], 20); });
-  $('#gRecent').innerHTML = rec.map((r) => `<li><a class="nav-item" href="${esc(r.url)}" target="_blank" rel="noopener" data-gurl="${esc(r.url)}">${icon(kmap[r.type] || 'gdoc', 18)}<span class="label" title="${esc(r.name)}">${esc(r.name)}</span></a></li>`).join('');
 }
 
 async function openSettings() {
@@ -1278,12 +1442,13 @@ async function openSettings() {
     <input type="text" id="gCid" placeholder="123…apps.googleusercontent.com" value="${esc(Google.clientId)}" spellcheck="false">
     <label for="gFid">ID folderu na Dysku (opcjonalnie – domyślnie „Mój dysk”)</label>
     <input type="text" id="gFid" placeholder="np. 1AbCdEf…" value="${esc(Google.folderId)}" spellcheck="false">
-    <label class="check"><input type="checkbox" id="gWin" ${localStorage.getItem('gWindow') === '0' ? '' : 'checked'}> Otwieraj pliki Google w osobnym oknie (bez kart przeglądarki)</label>
+    <label for="gWin">Otwieraj pliki Google</label>
+    <select id="gWin" class="select">${Object.entries(G_MODES).map(([k, l]) => `<option value="${k}" ${gMode() === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
     <p style="margin-top:10px;font-size:12px">Tworzenie plików wymaga zakresu <code>drive.file</code>. Otwieranie i podgląd Twoich plików z Dysku – zgody na odczyt Dysku (aplikacja poprosi o nią przy pierwszym użyciu).</p>`;
   const r = await ask({ title: 'Połączenie z Google', html, input: false, ok: 'Zapisz' });
   if (!r) return;
   const cid = $('#gCid').value.trim(), fid = $('#gFid').value.trim();
-  localStorage.setItem('gWindow', $('#gWin').checked ? '1' : '0');
+  localStorage.setItem('gWindow', $('#gWin').value);
   if (cid && !/\.apps\.googleusercontent\.com$/.test(cid)) return toast('To nie wygląda na identyfikator klienta OAuth');
   if (cid !== Google.clientId) Google.disconnect();
   cid ? localStorage.setItem('gClientId', cid) : localStorage.removeItem('gClientId');
@@ -1334,7 +1499,7 @@ function contextItems() {
   const dualOk = state.dual && !!cwd(other());
   if (!sel.length) return [...newMenuItems(), '-', { label: 'Wklej', run: actions.paste, disabled: !state.clip, kbd: 'Ctrl+V' }, { label: 'Zaznacz wszystko', run: actions.selectAll, kbd: 'Ctrl+A' },
     { label: 'Sortuj według…', run: () => { const r = P().files.getBoundingClientRect(); sortMenu(r.left + 40, r.top + 40); } },
-    { label: 'Przypnij ten folder', run: () => pinFolder(P(), null) }];
+    ...(cwd() ? ['-', ...pinItems(P().rootId, P().stack.slice(1).map((s) => s.name), [P(), null])] : [])];
   const one = sel.length === 1 ? sel[0] : null;
   const target = one && Google.targetFor(one);
   return [
@@ -1342,7 +1507,7 @@ function contextItems() {
     { label: 'Podgląd w oknie', run: () => togglePreviewWindow(true), disabled: !one, kbd: 'Spacja' },
     ...(one && !one.isDir && !isGoogle(one.kind) ? [{ label: 'Otwórz w nowej karcie', run: () => openInTab(one) }] : []),
     ...(one?.isDir && state.dual ? [{ label: 'Otwórz w drugim panelu', run: () => openInOther(one) }] : []),
-    ...(one?.isDir ? [{ label: 'Przypnij do panelu i Startu', icon: '<svg viewBox="0 0 24 24" width="20" height="20"><path d="M16 9V4h1V2H7v2h1v5l-2 2v2h5.2v7h1.6v-7H18v-2z"/></svg>', run: () => pinFolder(P(), one.name) }] : []),
+    ...(one?.isDir ? pinItems(P().rootId, [...P().stack.slice(1).map((s) => s.name), one.name], [P(), one.name]) : []),
     ...(target ? [{ label: 'Otwórz jako ' + Google.types[target].short, icon: icon(target === 'document' ? 'gdoc' : target === 'spreadsheet' ? 'gsheet' : 'gslide', 20), run: () => Google.convert(one) }] : []),
     '-',
     { label: 'Kopiuj', run: actions.copy, kbd: 'Ctrl+C' },
@@ -1402,7 +1567,7 @@ function bindPane(p) {
 
   files.addEventListener('click', (ev) => {
     const pinT = ev.target.closest('[data-pin]');
-    if (pinT) return openPin(pinT.dataset.pin, p);
+    if (pinT) return openPin('favs', pinT.dataset.pin, p);
     const hr = ev.target.closest('[data-home-root]');
     if (hr) return openRoot(hr.dataset.homeRoot, p);
     const rc = ev.target.closest('[data-recent]');
@@ -1437,7 +1602,7 @@ function bindPane(p) {
   files.addEventListener('contextmenu', (ev) => {
     setActive(p.i);
     const pinT = ev.target.closest('[data-pin]');
-    if (pinT) { ev.preventDefault(); return pinMenu(pinT.dataset.pin, ev.clientX, ev.clientY); }
+    if (pinT) { ev.preventDefault(); return pinMenu('favs', pinT.dataset.pin, ev.clientX, ev.clientY); }
     const hr = ev.target.closest('[data-home-root]');
     if (hr) { ev.preventDefault(); return rootMenu(hr.dataset.homeRoot, ev.clientX, ev.clientY); }
     if (!cwd(p)) return;
@@ -1608,25 +1773,30 @@ function bind() {
   $('#sidebar').addEventListener('click', (ev) => {
     const un = ev.target.closest('[data-unroot]');
     if (un) { ev.stopPropagation(); return removeRoot(un.dataset.unroot); }
+    const tt = ev.target.closest('[data-tree-toggle]');
+    if (tt) { ev.stopPropagation(); return toggleTree(tt.dataset.treeToggle); }
+    const tl = ev.target.closest('[data-tree-load]');
+    if (tl) { const { rootId, path } = parseKey(tl.dataset.treeLoad); return loadKids(rootId, path, true).then(renderRoots); }
     const r = ev.target.closest('[data-root]');
     if (r) return openRoot(r.dataset.root);
+    const tn = ev.target.closest('[data-tree]');
+    if (tn) {
+      const { rootId, path } = parseKey(tn.dataset.tree);
+      return navigateTo(P(), rootId, path, tree.handles.get(tn.dataset.tree), path.at(-1));
+    }
     const up = ev.target.closest('[data-unpin]');
-    if (up) { ev.stopPropagation(); return unpin(up.dataset.unpin); }
+    if (up) { ev.stopPropagation(); return unpin('pins', up.dataset.unpin); }
     const pn = ev.target.closest('[data-pinned]');
-    if (pn) return openPin(pn.dataset.pinned);
+    if (pn) return openPin('pins', pn.dataset.pinned);
     if (ev.target.closest('#homeNav')) { $('#sidebar').classList.remove('open'); return goHome(); }
-    const gl = ev.target.closest('[data-gurl]');
-    if (gl && gWinFeatures()) { ev.preventDefault(); return openGWin(gl.dataset.gurl); }
-    const g = ev.target.closest('[data-gnew]');
-    if (g) return Google.create(g.dataset.gnew);
   });
   $('#sidebar').addEventListener('contextmenu', (ev) => {
     const pn = ev.target.closest('[data-pinned]');
-    if (pn) { ev.preventDefault(); return pinMenu(pn.dataset.pinned, ev.clientX, ev.clientY); }
-    const r = ev.target.closest('[data-root]');
-    if (!r) return;
+    if (pn) { ev.preventDefault(); return pinMenu('pins', pn.dataset.pinned, ev.clientX, ev.clientY); }
+    const tn = ev.target.closest('[data-tree]');
+    if (!tn) return;
     ev.preventDefault();
-    rootMenu(r.dataset.root, ev.clientX, ev.clientY);
+    treeMenu(tn.dataset.tree, ev.clientX, ev.clientY);
   });
   $('#themeBtn').onclick = () => {
     const order = ['auto', 'light', 'dark'];
@@ -1635,8 +1805,14 @@ function bind() {
     renderThemeBtn();
   };
   $('#sidebar').addEventListener('keydown', (ev) => {
-    const r = ev.target.closest('[data-root], [data-pinned]');
+    const r = ev.target.closest('[data-tree], [data-pinned]');
     if (r && (ev.key === 'Enter' || ev.key === ' ')) { ev.preventDefault(); r.click(); }
+    // Strzałki w prawo/lewo rozwijają i zwijają gałęzie drzewa
+    if (r?.dataset.tree && (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft')) {
+      ev.preventDefault();
+      const open = tree.open.has(r.dataset.tree);
+      if ((ev.key === 'ArrowRight') !== open) toggleTree(r.dataset.tree);
+    }
   });
   $('#addRoot').onclick = addRoot;
   $('#settingsBtn').onclick = openSettings;
@@ -1644,6 +1820,7 @@ function bind() {
   $('#menuBtn').onclick = (ev) => { $('#sidebar').classList.toggle('open'); ev.stopPropagation(); };
   $('#viewBtn').onclick = () => { state.view = state.view === 'list' ? 'grid' : 'list'; localStorage.setItem('view', state.view); renderAll(); };
   $('#dualBtn').onclick = toggleDual;
+  $('#refreshBtn').onclick = refreshAll;
   $('#sortBtn').onclick = (ev) => { const r = ev.currentTarget.getBoundingClientRect(); ev.stopPropagation(); sortMenu(r.right - 220, r.bottom + 4); };
   $('#previewBtn').onclick = togglePreview;
 
@@ -1687,6 +1864,7 @@ function onKey(ev) {
   // Skróty działające zawsze
   if (ctrl && lk === 'f') { ev.preventDefault(); p.search.focus(); p.search.select(); return; }
   if (ctrl && lk === 'd') { ev.preventDefault(); return toggleDual(); }
+  if ((ctrl && lk === 'r' && !ev.shiftKey) || (k === 'F5' && !state.dual)) { ev.preventDefault(); return refreshAll(); }
   if (ctrl && lk === 'p') { ev.preventDefault(); return togglePreview(); }
   if (ctrl && ev.shiftKey && lk === 'n') { ev.preventDefault(); return actions.newFolder(); }
   if (k === 'Tab' && state.dual && !ev.target.matches('input, textarea, button, [contenteditable]') && !ev.altKey && !ctrl) {
@@ -1778,6 +1956,7 @@ async function init() {
     await tryOpen(state.roots[0].id, panes[0]);
     if (state.dual) await tryOpen(state.roots[0].id, panes[1]);
   }
+  loadOpenTree();
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     navigator.serviceWorker.register('sw.js').then((reg) => {
       // Nowa wersja aplikacji: zaproponuj odświeżenie

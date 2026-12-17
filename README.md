@@ -4,9 +4,11 @@ Aplikacja w czystym HTML/CSS/JS (bez kompilacji). Działa w Chrome na ChromeOS, 
 
 ## Funkcje
 - **Ekran Start** (jak „Strona główna” w Eksploratorze Windows): przypięte foldery, miejsca i ostatnie pliki
-- **Przypinanie folderów** do panelu bocznego i ekranu Start (prawy przycisk → Przypnij)
+- **Drzewo folderów** w panelu bocznym – rozwijane podfoldery (strzałka lub ←/→), zaznacza bieżący folder
+- **Przypinanie folderów** osobno do panelu bocznego i do ekranu Start (prawy przycisk → Przypnij do panelu bocznego / Przypnij do Startu)
+- **Odświeżanie** – przycisk na górnym pasku lub Ctrl+R
 - **Sortowanie** według nazwy, typu, daty modyfikacji lub rozmiaru – przycisk w pasku, w obu widokach
-- Pliki Google otwierane w osobnym oknie, bez kart przeglądarki (do wyłączenia w „Połączenie z Google”)
+- Pliki Google otwierane w zainstalowanej aplikacji Dokumenty Google, w osobnym oknie albo w karcie (wybór w „Połączenie z Google”)
 - Przeglądanie folderów z dysku (File System Access API) – „Miejsca” są zapamiętywane
 - Widok listy i siatki w stylu Dysku Google – miniatury z zawartością: zdjęcia, pierwsza klatka wideo, pierwsza strona PDF, dokumenty Word/Excel/PowerPoint, pliki tekstowe, Dokumenty Google
 - Ikony typów plików jak na Dysku Google, **kolory folderów** (prawy przycisk → Kolor folderu)
@@ -27,7 +29,7 @@ Aplikacja w czystym HTML/CSS/JS (bez kompilacji). Działa w Chrome na ChromeOS, 
   - nadawanie nazwy nowemu plikowi i wybór folderu na Dysku,
   - zapis **skrótu** (`*.gdoc.html` itp.) w bieżącym lokalnym folderze – dwuklik otwiera dokument,
   - **„Otwórz jako Dokument Google”** – konwersja .docx/.odt/.txt/.md → Dokument, .xlsx/.csv → Arkusz, .pptx → Prezentacja,
-  - lista ostatnio utworzonych plików w panelu bocznym.
+- **Otwieranie w aplikacji Dokumenty Google**: w trybie „W aplikacji Dokumenty Google” plik otwiera się zwykłym linkiem, więc ChromeOS może przekazać go do zainstalowanej aplikacji (Ustawienia → Aplikacje → Dokumenty → *Otwieraj obsługiwane linki*). Arkusze i Prezentacje wymagają osobno zainstalowanych aplikacji.
 
 ## Otwórz za pomocą → Pliki
 Po instalacji aplikacja pojawia się w systemowym menu **Otwórz za pomocą** dla zdjęć, wideo, muzyki, PDF, plików tekstowych i dokumentów Office. Plik otwiera się w oknie podglądu (strzałki – kolejne pliki).
@@ -45,6 +47,7 @@ Aby ustawić ją jako domyślną dla danego typu: w systemowej aplikacji Pliki k
 | Ctrl+Shift+N | Nowy folder |
 | Ctrl+F | Szukaj |
 | Ctrl+P | Panel podglądu |
+| Ctrl+R | Odśwież |
 | Ctrl+D | Widok dwupanelowy włącz/wyłącz |
 | Tab | Przełącz aktywny panel |
 | F5 / F6 | Kopiuj / przenieś do drugiego panelu |
