@@ -102,15 +102,18 @@ async function reloadDir(dir, select) {
 async function transfer(handles, srcDir, destDir, mode) {
   const names = await namesIn(destDir);
   const same = await srcDir.isSameEntry(destDir);
-  const out = [];
+  const out = [], failed = [];
   for (const h of handles) {
     if (mode === 'move' && same) continue;
     const n = uniqueName(names, h.name);
-    names.add(n);
-    if (mode === 'move') await moveEntry(h, srcDir, destDir, n);
-    else await copyEntry(h, destDir, n);
-    out.push(n);
+    try {
+      if (mode === 'move') await moveEntry(h, srcDir, destDir, n);
+      else await copyEntry(h, destDir, n);
+      names.add(n);
+      out.push(n);
+    } catch (e) { failed.push(`„${h.name}”: ${e.message}`); }
   }
+  if (failed.length) toast(`Nie udało się ${mode === 'move' ? 'przenieść' : 'skopiować'} ${failed.length === 1 ? failed[0] : failed.length + ' elementów. ' + failed[0]}`, null, 9000);
   return out;
 }
 
@@ -586,9 +589,11 @@ async function loadDir(p = P(), select) {
   if (select?.[0]) p.files.querySelector(`[data-name="${CSS.escape(select[0])}"]`)?.scrollIntoView({ block: 'nearest' });
 }
 
+// Porównywanie bez wielkości liter i polskich znaków („zdjecia” znajdzie „Zdjęcia”)
+const norm = (s) => s.normalize('NFD').replace(/\p{M}/gu, '').replace(/ł/g, 'l').replace(/Ł/g, 'L').toLowerCase();
 function visible(p = P()) {
-  const q = p.filter.toLowerCase();
-  const list = q ? p.entries.filter((e) => e.name.toLowerCase().includes(q)) : [...p.entries];
+  const q = norm(p.filter.trim());
+  const list = q ? p.entries.filter((e) => norm(e.name).includes(q)) : [...p.entries];
   const { sortKey: k, sortDir: d } = state;
   const coll = new Intl.Collator('pl', { numeric: true, sensitivity: 'base' });
   list.sort((a, b) => {
@@ -636,14 +641,16 @@ function renderPane(p) {
     p.stack.map((s, i) => `<li><button data-crumb="${i}" title="${esc(s.name)}">${esc(s.name)}</button></li>`).join('');
   p.up.disabled = p.stack.length < 1;
 
-  if (!cwd(p)) { files.className = 'files'; files.innerHTML = homeHtml(p); return; }
+  if (!cwd(p)) { files.className = 'files'; files.innerHTML = p.filter.trim() ? '' : homeHtml(p); return renderDeep(p); }
   const list = visible(p);
   const cut = state.clip?.mode === 'cut' && state.clip.src === cwd(p) ? new Set(state.clip.items.map((h) => h.name)) : null;
   const cls = (e) => (p.sel.has(e.name) ? ' sel' : '') + (cut?.has(e.name) ? ' cut' : '');
   const ic = (e, size = 24) => icon(e.kind, size, '', colorOf(p, e));
 
-  if (!list.length) {
-    files.innerHTML = `<div class="empty">${icon('folder', 72)}<p>${p.filter ? 'Brak wyników dla „' + esc(p.filter) + '”' : 'Ten folder jest pusty'}</p><small>Przeciągnij tu pliki albo użyj przycisku „Nowy”</small></div>`;
+  if (!list.length && p.filter.trim()) {
+    files.innerHTML = `<p class="hint no-local">Brak wyników w tym folderze${norm(p.filter.trim()).length >= 2 ? ' – szukam w podfolderach' : ''}</p>`;
+  } else if (!list.length) {
+    files.innerHTML = `<div class="empty">${icon('folder', 72)}<p>${p.filter ? 'Brak wyników w tym folderze' : 'Ten folder jest pusty'}</p><small>${p.filter ? 'Wyniki z podfolderów pojawią się poniżej' : 'Przeciągnij tu pliki albo użyj przycisku „Nowy”'}</small></div>`;
   } else if (state.view === 'list') {
     const h = (key, label, c = '') => `<button data-sort="${key}" class="${c} ${state.sortKey === key ? 'sorted' : ''}" data-arrow="${state.sortDir > 0 ? '↑' : '↓'}">${label}</button>`;
     files.innerHTML = `<div class="row head">${h('name', 'Nazwa')}${h('size', 'Rozmiar')}${h('type', 'Typ', 'type')}${h('mtime', 'Zmodyfikowano', 'date')}</div>` +
@@ -668,6 +675,74 @@ function renderPane(p) {
     files.querySelectorAll('.thumb:not(.has)').forEach((el) => thumbObserver.observe(el));
     files.querySelectorAll('.thumb img.remote').forEach(remoteFallback);
   }
+  renderDeep(p);
+}
+
+/* ---------- wyszukiwanie w podfolderach (lub we wszystkich miejscach na ekranie Start) ---------- */
+const DEEP_MAX = 300, DEEP_SCAN = 60000;
+function startDeep(p) {
+  clearTimeout(p.deepTimer);
+  const q = norm(p.filter.trim());
+  p.deep = { q, results: [], running: q.length >= 2, capped: false };
+  renderDeep(p);
+  if (q.length < 2) return;
+  const d = p.deep;
+  p.deepTimer = setTimeout(() => deepWalk(p, d), 250);
+}
+async function deepWalk(p, d) {
+  const live = () => p.deep === d && norm(p.filter.trim()) === d.q;
+  let queue;
+  if (cwd(p)) queue = [{ rootId: p.rootId, path: p.stack.slice(1).map((s) => s.name), handle: cwd(p), dirName: p.stack.at(-1).name, top: true }];
+  else {
+    queue = [];
+    for (const r of state.roots) {
+      try { if (!r.handle.queryPermission || (await r.handle.queryPermission({ mode: 'readwrite' })) === 'granted') queue.push({ rootId: r.id, path: [], handle: r.handle, dirName: r.name }); } catch { /* */ }
+    }
+  }
+  let scanned = 0, last = performance.now();
+  while (queue.length && live()) {
+    const dir = queue.shift();
+    try {
+      for await (const h of dir.handle.values()) {
+        if (!live()) return;
+        scanned++;
+        const isDir = h.kind === 'directory';
+        if (isDir) queue.push({ rootId: dir.rootId, path: [...dir.path, h.name], handle: h, dirName: h.name });
+        // Wyniki z bieżącego folderu pokazuje już zwykły filtr
+        if (!dir.top && norm(h.name).includes(d.q)) {
+          d.results.push({ name: h.name, isDir, kind: isDir ? 'folder' : kindOf(h.name), handle: h, rootId: dir.rootId, path: dir.path, dir: dir.handle, dirName: dir.dirName });
+        }
+        if (d.results.length >= DEEP_MAX || scanned >= DEEP_SCAN) { d.capped = true; queue.length = 0; break; }
+      }
+    } catch { /* brak dostępu do podfolderu */ }
+    if (performance.now() - last > 200) { last = performance.now(); renderDeep(p); }
+  }
+  if (!live()) return;
+  d.running = false;
+  renderDeep(p);
+}
+function renderDeep(p) {
+  const d = p.deep;
+  let box = p.files.querySelector('.deep');
+  if (!d || d.q.length < 2 || d.q !== norm(p.filter.trim())) { box?.remove(); return; }
+  if (!box) { box = document.createElement('div'); box.className = 'deep'; p.files.append(box); }
+  const rows = d.results.map((r, i) => `<div class="row home-row" role="button" tabindex="0" data-deep="${i}" title="${esc(pathLabel(r.rootId, [...r.path, r.name]) || r.name)}">
+      <div class="name">${icon(r.kind, 24, '', r.isDir ? folderColors[r.rootId + ':' + [...r.path, r.name].join('/')] : null)}<span>${esc(r.name)}</span></div>
+      <div class="meta loc">${esc(pathLabel(r.rootId, r.path) || r.dirName || '')}</div>
+      <div class="meta">${KIND[r.kind].t}</div></div>`).join('');
+  const where = cwd(p) ? 'W podfolderach' : 'We wszystkich miejscach';
+  const count = d.running ? 'szukam…' : `${d.results.length}${d.capped ? '+' : ''}`;
+  box.innerHTML = `<div class="grid-title">${where} · ${count}</div>` +
+    (rows ? `<div class="home-list">${rows}</div>` : d.running ? '' : `<p class="hint">Nic nie znaleziono${cwd(p) ? ' w podfolderach' : ''}.</p>`);
+}
+async function openDeep(p, i, reveal = false) {
+  const r = p.deep?.results[i]; if (!r) return;
+  setActive(p.i);
+  if (r.isDir && !reveal) return navigateTo(p, r.rootId, [...r.path, r.name], r.handle, r.name);
+  if (!r.isDir && !reveal && isGoogle(r.kind)) return openGoogle({ name: r.name, kind: r.kind, handle: r.handle });
+  await navigateTo(p, r.rootId, r.path, r.dir, r.dirName, r.name);
+  const e = byName(r.name, p);
+  if (e && !reveal && !e.isDir) openEntry(e, p);
 }
 
 /* ---------- miniatury: wczytywane, gdy kafelek pojawi się na ekranie ---------- */
@@ -1240,10 +1315,28 @@ async function copyEntry(h, dest, name) {
   const nd = await dest.getDirectoryHandle(name, { create: true });
   for await (const c of h.values()) await copyEntry(c, nd, c.name);
 }
+// Plik Google z Dysku na Chromebooku (.gdoc, .gsheet…) – na dysku to tylko odnośnik, nie da się go skopiować
+const isHosted = (name) => !name.toLowerCase().endsWith('.html') && isGoogle(kindOf(name));
+async function hasHosted(dir) {
+  for await (const c of dir.values()) if (c.kind === 'file' ? isHosted(c.name) : await hasHosted(c)) return true;
+  return false;
+}
+const inside = async (a, b) => (await a.isSameEntry(b)) || (await a.resolve(b)) !== null;
+async function sameRoot(a, b) {
+  for (const r of state.roots) { try { if ((await inside(r.handle, a)) && (await inside(r.handle, b))) return true; } catch { /* */ } }
+  return false;
+}
 async function moveEntry(h, srcDir, dest, name) {
-  if (typeof h.move === 'function') {
-    try { await h.move(dest, name); return; } catch { /* brak wsparcia – przejdź do kopiowania */ }
+  const hosted = h.kind === 'file' ? isHosted(h.name) : await hasHosted(h);
+  // Pliki Google przenosimy tylko w obrębie jednego miejsca (np. „Mój dysk”) – Dysk zachowuje wtedy dokument
+  if (hosted && !(await sameRoot(srcDir, dest))) {
+    throw new Error('pliki Google można przenosić tylko między folderami tego samego Dysku Google');
   }
+  if (typeof h.move === 'function') {
+    try { await h.move(dest, name); return; } catch (e) { if (hosted) throw new Error('Dysk Google nie pozwolił przenieść pliku (' + e.message + ')'); }
+  }
+  // Zapasowo: kopiuj i usuń – nigdy dla plików Google (usunięcie skasowałoby dokument)
+  if (hosted) throw new Error('ta przeglądarka nie potrafi przenosić plików Google');
   await copyEntry(h, dest, name);
   await srcDir.removeEntry(h.name, { recursive: true });
 }
@@ -1578,6 +1671,8 @@ function bindPane(p) {
   p.root.addEventListener('focusin', () => setActive(p.i));
 
   files.addEventListener('click', (ev) => {
+    const dp = ev.target.closest('[data-deep]');
+    if (dp) return openDeep(p, +dp.dataset.deep);
     const pinT = ev.target.closest('[data-pin]');
     if (pinT) return openPin('favs', pinT.dataset.pin, p);
     const hr = ev.target.closest('[data-home-root]');
@@ -1607,6 +1702,7 @@ function bindPane(p) {
     if (item) openEntry(byName(item.dataset.name, p), p);
   });
   files.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' && ev.target.closest('[data-deep]')) { ev.preventDefault(); ev.stopPropagation(); return ev.target.closest('[data-deep]').click(); }
     if (cwd(p) || (ev.key !== 'Enter' && ev.key !== ' ')) return;
     const t = ev.target.closest('[data-pin], [data-home-root], [data-recent], [data-welcome]');
     if (t) { ev.preventDefault(); ev.stopPropagation(); t.click(); }
@@ -1617,6 +1713,12 @@ function bindPane(p) {
     if (pinT) { ev.preventDefault(); return pinMenu('favs', pinT.dataset.pin, ev.clientX, ev.clientY); }
     const hr = ev.target.closest('[data-home-root]');
     if (hr) { ev.preventDefault(); return rootMenu(hr.dataset.homeRoot, ev.clientX, ev.clientY); }
+    const dp = ev.target.closest('[data-deep]');
+    if (dp) {
+      ev.preventDefault();
+      const i = +dp.dataset.deep;
+      return showMenu(ev.clientX, ev.clientY, [{ label: 'Otwórz', run: () => openDeep(p, i) }, { label: 'Pokaż w folderze', run: () => openDeep(p, i, true) }]);
+    }
     if (!cwd(p)) return;
     ev.preventDefault();
     const item = ev.target.closest('[data-name]');
@@ -1733,7 +1835,7 @@ function bindPane(p) {
     setActive(p.i);
     rootMenu(p.rootId, ev.clientX, ev.clientY);
   });
-  p.search.addEventListener('input', () => { p.filter = p.search.value; renderPane(p); updateUi(); });
+  p.search.addEventListener('input', () => { p.filter = p.search.value; renderPane(p); startDeep(p); updateUi(); });
 }
 
 function bind() {
@@ -1891,7 +1993,7 @@ function onKey(ev) {
   const inField = ev.target.matches('input, textarea, [contenteditable]');
   if (inField) {
     const pane = panes.find((x) => x.search === ev.target);
-    if (pane && k === 'Escape') { ev.target.value = ''; pane.filter = ''; renderPane(pane); updateUi(); pane.files.focus(); }
+    if (pane && k === 'Escape') { ev.target.value = ''; pane.filter = ''; startDeep(pane); renderPane(pane); updateUi(); pane.files.focus(); }
     if (pane && k === 'ArrowDown') { ev.preventDefault(); pane.files.focus(); moveSel(1, false); }
     return;
   }

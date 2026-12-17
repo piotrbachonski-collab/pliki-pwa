@@ -308,3 +308,8 @@ body.qv { display: flex; flex-direction: column; height: 100vh; background: var(
 #refreshBtn.spin svg { animation: spin .6s linear; }
 @keyframes spin { to { transform: rotate(360deg); } }
 dialog select.select { width: 100%; padding: 11px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; }
+.deep { margin-top: 8px; border-top: 1px solid var(--line); }
+.deep .hint { padding: 4px 16px 16px; color: var(--muted); }
+.files .empty + .deep { border-top: 0; }
+.no-local { padding: 16px 16px 4px; color: var(--muted); margin: 0; }
+.no-local + .deep { border-top: 0; }

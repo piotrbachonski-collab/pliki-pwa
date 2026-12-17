@@ -1,5 +1,5 @@
 // Service worker: najpierw sieć (zawsze najnowsza wersja), pamięć podręczna tylko bez internetu
-const CACHE = 'pliki-v9';
+const CACHE = 'pliki-v10';
 const ASSETS = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest',
   'icons/icon.svg', 'common.js', 'office.js', 'thumbs.js', 'preview.html', 'preview.js', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/maskable-512.png'];
 

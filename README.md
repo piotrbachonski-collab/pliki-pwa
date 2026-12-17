@@ -7,6 +7,8 @@ Aplikacja w czystym HTML/CSS/JS (bez kompilacji). Działa w Chrome na ChromeOS, 
 - **Drzewo folderów** w panelu bocznym – rozwijane podfoldery (strzałka lub ←/→), zaznacza bieżący folder
 - **Przypinanie folderów i plików** osobno do panelu bocznego i do ekranu Start (prawy przycisk → Przypnij do panelu bocznego / Przypnij do Startu)
 - **Odświeżanie** – przycisk na górnym pasku lub Ctrl+R
+- **Wyszukiwanie w podfolderach** (Ctrl+F): wyniki z bieżącego folderu i wszystkich folderów podrzędnych, bez rozróżniania wielkości liter i polskich znaków; na ekranie Start – we wszystkich miejscach
+- **Przenoszenie plików Google** (.gdoc, .gsheet…) między folderami Dysku Google – w widoku dwupanelowym (F6), przeciąganiem z Shift lub Wytnij/Wklej; aplikacja nie pozwala przenieść ich poza Dysk (dokument mógłby zostać usunięty)
 - **Sortowanie** według nazwy, typu, daty modyfikacji lub rozmiaru – przycisk w pasku, w obu widokach
 - Pliki Google otwierane w zainstalowanej aplikacji Dokumenty Google, w osobnym oknie albo w karcie (wybór w „Połączenie z Google”)
 - Przeglądanie folderów z dysku (File System Access API) – „Miejsca” są zapamiętywane
