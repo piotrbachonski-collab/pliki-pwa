@@ -1,17 +1,45 @@
 // Okno podglądu (otwierane spacją). Dane przychodzą z głównego okna przez postMessage.
-import { $, esc, KIND, extOf, isText, isOffice, isGoogle, icon, fmtSize, initTheme } from './common.js';
+import { $, esc, KIND, extOf, kindOf, isText, isOffice, isGoogle, icon, fmtSize, initTheme, googleInfo } from './common.js';
 import { officeContent } from './office.js';
 import { officeHtml } from './thumbs.js';
 
 initTheme();
 let url = null, seq = 0, current = null;
-const send = (msg) => window.opener?.postMessage(msg, location.origin);
+// Tryb „Otwórz za pomocą → Pliki”: pliki przychodzą z systemu, nie z głównego okna
+const launch = { files: [], index: 0 };
+const send = (msg) => {
+  if (launch.files.length) { if (msg.type === 'nav') showLaunched(launch.index + msg.step); return; }
+  window.opener?.postMessage(msg, location.origin);
+};
+
+async function showLaunched(i) {
+  const n = launch.files.length;
+  if (!n) return;
+  launch.index = (i + n) % n;
+  const h = launch.files[launch.index];
+  let file = null;
+  try { file = await h.getFile(); } catch { /* brak dostępu */ }
+  const kind = kindOf(h.name);
+  const d = { type: 'show', name: h.name, kind, isDir: false, size: file?.size, mtime: file?.lastModified, file, index: launch.index, total: n };
+  if (isGoogle(kind)) d.g = await googleInfo(file, h.name, kind);
+  show(d);
+}
+
+if ('launchQueue' in window) {
+  window.launchQueue.setConsumer((params) => {
+    if (!params.files?.length) return;
+    launch.files = [...params.files];
+    document.body.classList.add('launched');
+    showLaunched(0);
+  });
+}
 
 addEventListener('message', (ev) => {
   if (ev.origin !== location.origin || ev.source !== window.opener) return;
   if (ev.data?.type === 'show') show(ev.data);
 });
-send({ type: 'ready' });
+if (window.opener) send({ type: 'ready' });
+else if (!new URLSearchParams(location.search).has('launch')) location.replace('./');
 
 async function show(d) {
   const my = ++seq;
@@ -59,6 +87,7 @@ async function show(d) {
     } else html = noPreview(d);
   } else html = noPreview(d);
   if (my !== seq) return;
+  if (launch.files.length) actions.push('<a class="btn" href="./" target="_blank">Otwórz menedżer Pliki</a>');
   $('#qvActions').innerHTML = actions.join('');
   body.innerHTML = html;
   body.scrollTop = 0;
@@ -82,5 +111,6 @@ addEventListener('keydown', (ev) => {
   else if (ev.key === 'ArrowRight' || ev.key === 'ArrowDown') { ev.preventDefault(); send({ type: 'nav', step: 1 }); }
   else if (ev.key === 'ArrowLeft' || ev.key === 'ArrowUp') { ev.preventDefault(); send({ type: 'nav', step: -1 }); }
 });
-// Zamknij podgląd razem z głównym oknem
-setInterval(() => { if (!window.opener || window.opener.closed) close(); }, 2000);
+// Zamknij podgląd razem z głównym oknem (nie dotyczy plików otwartych z systemu)
+const hadOpener = !!window.opener;
+setInterval(() => { if (hadOpener && (!window.opener || window.opener.closed)) close(); }, 2000);

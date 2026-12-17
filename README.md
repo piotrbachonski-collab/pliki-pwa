@@ -29,6 +29,10 @@ Aplikacja w czystym HTML/CSS/JS (bez kompilacji). Działa w Chrome na ChromeOS, 
   - **„Otwórz jako Dokument Google”** – konwersja .docx/.odt/.txt/.md → Dokument, .xlsx/.csv → Arkusz, .pptx → Prezentacja,
   - lista ostatnio utworzonych plików w panelu bocznym.
 
+## Otwórz za pomocą → Pliki
+Po instalacji aplikacja pojawia się w systemowym menu **Otwórz za pomocą** dla zdjęć, wideo, muzyki, PDF, plików tekstowych i dokumentów Office. Plik otwiera się w oknie podglądu (strzałki – kolejne pliki).
+Aby ustawić ją jako domyślną dla danego typu: w systemowej aplikacji Pliki kliknij plik prawym przyciskiem → **Otwórz za pomocą** → **Zmień domyślną**.
+
 ## Skróty klawiszowe
 | Klawisz | Działanie |
 |---|---|
