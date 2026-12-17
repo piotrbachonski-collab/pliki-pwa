@@ -1045,7 +1045,8 @@ async function renderPreview(edit = false) {
       ${isGoogle(e.kind) ? '<button class="btn primary" data-pv="gopen">Otwórz w Google</button>' : '<button class="btn primary" data-pv="tab">Otwórz w nowej karcie</button>'}
       ${isText(e) && !edit && file.size < 2e6 ? '<button class="btn" data-pv="edit">Edytuj</button>' : ''}
       <button class="btn" data-pv="download">Pobierz</button>
-      ${target ? `<button class="btn" data-pv="convert">Otwórz jako ${esc(Google.types[target].short)}</button>` : ''}
+      ${Google.officeTarget(e) ? `<button class="btn" data-pv="office">Otwórz w ${Google.officeApp[Google.officeTarget(e)]}</button>` : ''}
+      ${target ? `<button class="btn" data-pv="convert">${Google.officeTarget(e) ? 'Konwertuj na' : 'Otwórz jako'} ${esc(Google.types[target].short)}</button>` : ''}
     </div>${body}`;
   if (edit) $('#pvEdit')?.focus();
 }
@@ -1113,6 +1114,7 @@ async function openEntry(e, p = P()) {
   }
   recordRecent(p, e);
   if (isGoogle(e.kind)) return openGoogle(e);
+  if (Google.officeTarget(e) && Google.officeAuto()) return Google.openOffice(e);
   openPreview(e.name);
 }
 
@@ -1489,6 +1491,72 @@ const Google = {
     });
   },
 
+  // Pliki Office, które Dokumenty/Arkusze/Prezentacje Google edytują bez konwersji (tryb zgodności z Office)
+  officeEdit: { docx: 'document', doc: 'document', dotx: 'document', xlsx: 'spreadsheet', xls: 'spreadsheet', xlsm: 'spreadsheet', pptx: 'presentation', ppt: 'presentation' },
+  officeApp: { document: 'Dokumentach Google', spreadsheet: 'Arkuszach Google', presentation: 'Prezentacjach Google' },
+  officeTarget(e) { return e && !e.isDir ? this.officeEdit[extOf(e.name)] || null : null; },
+  officeAuto() { return this.connected && localStorage.getItem('officeInGoogle') !== '0'; },
+  officeUrl(f, type) {
+    if (f.webViewLink && f.webViewLink.includes('docs.google.com')) return f.webViewLink;
+    const base = { document: 'document', spreadsheet: 'spreadsheets', presentation: 'presentation' }[type];
+    return `https://docs.google.com/${base}/d/${f.id}/edit`;
+  },
+  officeFound: new Map(),
+  // Znajdź oryginalny plik Office na Dysku (ta sama nazwa, najbliższa data i rozmiar)
+  async findOffice(e, file) {
+    const key = e.name + '|' + file.lastModified + '|' + file.size;
+    if (this.officeFound.has(key)) return this.officeFound.get(key);
+    const q = `name = '${e.name.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}' and trashed = false and not mimeType contains 'application/vnd.google-apps'`;
+    const res = await this.api('https://www.googleapis.com/drive/v3/files?pageSize=20&supportsAllDrives=true&includeItemsFromAllDrives=true&corpora=allDrives' +
+      '&fields=files(id,name,mimeType,webViewLink,modifiedTime,size)&q=' + encodeURIComponent(q), {}, true);
+    const files = res.files || [];
+    const score = (f) => (+f.size === file.size ? 0 : 1e12) + Math.abs(Date.parse(f.modifiedTime) - file.lastModified);
+    files.sort((a, b) => score(a) - score(b));
+    const f = files[0] || null;
+    if (f) this.officeFound.set(key, f);
+    return f;
+  },
+  // Otwórz plik Office bezpośrednio w Dokumentach/Arkuszach/Prezentacjach Google – bez konwersji
+  async openOffice(e) {
+    const type = this.officeTarget(e); if (!type) return;
+    if (!this.connected) {
+      const ok = await ask({ title: 'Połącz z Google', input: false, ok: 'Konfiguruj',
+        text: `Aby otwierać pliki Office w ${this.officeApp[type]}, połącz aplikację z kontem Google.` });
+      if (ok) openSettings();
+      return;
+    }
+    const needLogin = !this.canRead();
+    let win = needLogin ? null : openGWin('about:blank');
+    try {
+      const file = await e.handle.getFile();
+      const f = await this.findOffice(e, file);
+      if (f) {
+        const url = this.officeUrl(f, type);
+        if (win && !win.closed) win.location.href = url;
+        else if (needLogin || !openGWin(url)) toast(`Znaleziono „${e.name}” na Dysku`, { label: 'Otwórz', run: () => openGWin(url) });
+        return;
+      }
+      win?.close(); win = null;
+      // Pliku nie ma na Dysku – zaproponuj przesłanie kopii w oryginalnym formacie
+      const r = await ask({ title: `Otwórz w ${this.officeApp[type]}`, input: false, ok: 'Prześlij i otwórz',
+        text: `Pliku „${e.name}” nie ma na Twoim Dysku Google. Przesłać jego kopię na Dysk (bez konwersji, nadal jako .${extOf(e.name)}) i otworzyć?` });
+      if (!r) return;
+      if (gMode() !== 'app') win = openGWin('about:blank');
+      await busy('Przesyłanie na Dysk Google', async () => {
+        const blob = file.type ? file : new Blob([file], { type: this.srcMime[extOf(e.name)] || 'application/octet-stream' });
+        const meta = { name: e.name, ...(this.folderId ? { parents: [this.folderId] } : {}) };
+        const form = new FormData();
+        form.append('metadata', new Blob([JSON.stringify(meta)], { type: 'application/json' }));
+        form.append('file', blob);
+        const up = await this.api('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink,mimeType,size,modifiedTime&supportsAllDrives=true', { method: 'POST', body: form });
+        this.show(this.officeUrl(up, type), up.name, win);
+      });
+    } catch (err) {
+      win?.close();
+      toast(err.message || String(err));
+    }
+  },
+
   // Znajdź plik Google na Dysku po nazwie (gdy plik lokalny nie zawiera identyfikatora)
   async findByName(base, kind, mtime) {
     const q = `name = '${base.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}' and trashed = false` + (GMIME[kind] ? ` and mimeType = '${GMIME[kind]}'` : '');
@@ -1549,11 +1617,13 @@ async function openSettings() {
     <input type="text" id="gFid" placeholder="np. 1AbCdEf…" value="${esc(Google.folderId)}" spellcheck="false">
     <label for="gWin">Otwieraj pliki Google</label>
     <select id="gWin" class="select">${Object.entries(G_MODES).map(([k, l]) => `<option value="${k}" ${gMode() === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+    <label class="check"><input type="checkbox" id="gOffice" ${localStorage.getItem('officeInGoogle') === '0' ? '' : 'checked'}> Pliki Word, Excel i PowerPoint otwieraj dwuklikiem w Dokumentach Google (bez konwersji)</label>
     <p style="margin-top:10px;font-size:12px">Tworzenie plików wymaga zakresu <code>drive.file</code>. Otwieranie i podgląd Twoich plików z Dysku – zgody na odczyt Dysku (aplikacja poprosi o nią przy pierwszym użyciu).</p>`;
   const r = await ask({ title: 'Połączenie z Google', html, input: false, ok: 'Zapisz' });
   if (!r) return;
   const cid = $('#gCid').value.trim(), fid = $('#gFid').value.trim();
   localStorage.setItem('gWindow', $('#gWin').value);
+  localStorage.setItem('officeInGoogle', $('#gOffice').checked ? '1' : '0');
   if (cid && !/\.apps\.googleusercontent\.com$/.test(cid)) return toast('To nie wygląda na identyfikator klienta OAuth');
   if (cid !== Google.clientId) Google.disconnect();
   cid ? localStorage.setItem('gClientId', cid) : localStorage.removeItem('gClientId');
@@ -1613,7 +1683,8 @@ function contextItems() {
     ...(one && !one.isDir && !isGoogle(one.kind) ? [{ label: 'Otwórz w nowej karcie', run: () => openInTab(one) }] : []),
     ...(one?.isDir && state.dual ? [{ label: 'Otwórz w drugim panelu', run: () => openInOther(one) }] : []),
     ...(one ? pinItems(P().rootId, [...P().stack.slice(1).map((s) => s.name), one.name], [P(), one.name]) : []),
-    ...(target ? [{ label: 'Otwórz jako ' + Google.types[target].short, icon: icon(target === 'document' ? 'gdoc' : target === 'spreadsheet' ? 'gsheet' : 'gslide', 20), run: () => Google.convert(one) }] : []),
+    ...(one && Google.officeTarget(one) ? [{ label: 'Otwórz w ' + Google.officeApp[Google.officeTarget(one)], icon: icon(one.kind, 20), run: () => Google.openOffice(one) }] : []),
+    ...(target ? [{ label: (Google.officeTarget(one) ? 'Konwertuj na ' : 'Otwórz jako ') + Google.types[target].short, icon: icon(target === 'document' ? 'gdoc' : target === 'spreadsheet' ? 'gsheet' : 'gslide', 20), run: () => Google.convert(one) }] : []),
     '-',
     { label: 'Kopiuj', run: actions.copy, kbd: 'Ctrl+C' },
     { label: 'Wytnij', run: actions.cut, kbd: 'Ctrl+X' },
@@ -1874,6 +1945,7 @@ function bind() {
       cancel: () => renderPreview(false),
       download: () => { p.sel = new Set([e.name]); refreshSel(p); actions.download(); },
       convert: () => Google.convert(e),
+      office: () => Google.openOffice(e),
       gopen: () => openEntry(e),
       window: () => togglePreviewWindow(true),
       gsettings: openSettings,
