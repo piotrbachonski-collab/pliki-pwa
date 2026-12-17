@@ -42,6 +42,8 @@ const state = {
   dual: localStorage.getItem('dual') === '1',
   active: 0,          // indeks aktywnego panelu
   drag: null,         // {pane, names} podczas przeciągania z aplikacji
+  pins: [],           // przypięte foldery: [{id, name, rootId, path:[...], handle}]
+  recent: [],         // ostatnio otwierane pliki
 };
 
 const panes = [0, 1].map((i) => {
@@ -216,7 +218,10 @@ const actions = {
   },
   quickLook() { togglePreviewWindow(); },
   selectAll() { const p = P(); visible(p).forEach((e) => p.sel.add(e.name)); refreshSel(p); },
-  up(p = P()) { if (p.stack.length > 1) { const from = p.stack.pop().name; loadDir(p, [from]); } },
+  up(p = P()) {
+    if (p.stack.length > 1) { const from = p.stack.pop().name; loadDir(p, [from]); }
+    else if (p.stack.length === 1) goHome(p);
+  },
 };
 
 function setClip(mode) {
@@ -266,6 +271,8 @@ async function toggleDual() {
    ============================================================ */
 async function loadRoots() {
   state.roots = (await idb.get('roots')) || [];
+  state.pins = (await idb.get('pins')) || [];
+  state.recent = (await idb.get('recent')) || [];
   if (DEMO && navigator.storage?.getDirectory) {
     state.roots.unshift({ id: 'opfs', name: 'Pamięć aplikacji', handle: await navigator.storage.getDirectory(), temp: true });
   }
@@ -283,6 +290,163 @@ async function addRoot() {
   await saveRoots();
   openRoot(r.id);
 }
+/* ============================================================
+   Przypięte foldery, ostatnie pliki, ekran Start
+   ============================================================ */
+const savePins = () => idb.set('pins', state.pins.map(({ id, name, rootId, path, handle }) => ({ id, name, rootId, path, handle })));
+const saveRecent = () => idb.set('recent', state.recent);
+const pinColor = (pin) => folderColors[pin.rootId + ':' + pin.path.join('/')] || null;
+const rootName = (id) => state.roots.find((r) => r.id === id)?.name || '';
+const pathLabel = (rootId, path) => [rootName(rootId), ...path].filter(Boolean).join(' › ');
+
+async function pinFolder(p, name) {
+  const path = [...p.stack.slice(1).map((s) => s.name), ...(name ? [name] : [])];
+  const handle = name ? byName(name, p)?.handle : cwd(p);
+  if (!handle) return;
+  if (state.pins.some((x) => x.rootId === p.rootId && x.path.join('/') === path.join('/'))) return toast('Ten folder jest już przypięty');
+  state.pins.push({ id: String(Date.now()), name: name || p.stack.at(-1).name, rootId: p.rootId, path, handle });
+  await savePins();
+  renderPins();
+  shown().forEach((q) => { if (!cwd(q)) renderPane(q); });
+  toast(`Przypięto „${name || p.stack.at(-1).name}”`);
+}
+async function unpin(id) {
+  state.pins = state.pins.filter((x) => x.id !== id);
+  await savePins();
+  renderPins();
+  shown().forEach((q) => { if (!cwd(q)) renderPane(q); });
+}
+async function renamePin(id) {
+  const pin = state.pins.find((x) => x.id === id); if (!pin) return;
+  const v = await ask({ title: 'Zmień nazwę przypiętego folderu', text: 'Nazwa widoczna tylko w aplikacji – folder na dysku pozostanie bez zmian.', label: 'Nazwa', value: pin.name, ok: 'Zmień' });
+  if (!v?.value) return;
+  pin.name = v.value;
+  await savePins();
+  renderPins();
+  shown().forEach((q) => { if (!cwd(q)) renderPane(q); });
+}
+async function colorPin(id) {
+  const pin = state.pins.find((x) => x.id === id); if (!pin) return;
+  const k = pin.rootId + ':' + pin.path.join('/');
+  const c = await pickColor(`Kolor folderu „${pin.name}”`, folderColors[k]);
+  if (c === undefined) return;
+  if (c) folderColors[k] = c; else delete folderColors[k];
+  saveColors();
+  renderPins();
+  shown().forEach(renderPane);
+}
+function pinMenu(id, x, y) {
+  const pin = state.pins.find((q) => q.id === id); if (!pin) return;
+  showMenu(x, y, [
+    { label: 'Otwórz', run: () => openPin(id) },
+    ...(state.dual ? [{ label: 'Otwórz w drugim panelu', run: () => openPin(id, other()) }] : []),
+    '-',
+    { label: 'Zmień nazwę…', run: () => renamePin(id) },
+    { label: 'Kolor…', icon: icon('folder', 20, '', pinColor(pin)), run: () => colorPin(id) },
+    '-',
+    { label: 'Odepnij', run: () => unpin(id) },
+  ]);
+}
+const openPin = (id, p = P()) => {
+  const pin = state.pins.find((x) => x.id === id); if (!pin) return;
+  setActive(p.i);
+  return navigateTo(p, pin.rootId, pin.path, pin.handle, pin.name);
+};
+
+// Przejdź do folderu: odbuduj ścieżkę od miejsca głównego (żeby działał przycisk „W górę”)
+async function navigateTo(p, rootId, path, fallback, fallbackName, selectName) {
+  let stack = null;
+  const r = state.roots.find((x) => x.id === rootId);
+  if (r) {
+    try {
+      if (await verify(r.handle)) {
+        stack = [{ name: r.name, handle: r.handle }];
+        for (const n of path) stack.push({ name: n, handle: await stack.at(-1).handle.getDirectoryHandle(n) });
+      }
+    } catch { stack = null; }
+  }
+  if (!stack && fallback) {
+    try { if (await verify(fallback)) stack = [{ name: fallbackName || fallback.name, handle: fallback }]; } catch { /* */ }
+  }
+  if (!stack) return toast('Nie można otworzyć – folder został przeniesiony, usunięty albo brak dostępu');
+  p.rootId = stack.length > 1 || r ? rootId : null;
+  p.stack = stack;
+  p.filter = ''; p.search.value = ''; p.focus = selectName || null;
+  $('#sidebar').classList.remove('open');
+  renderRoots(); renderPins();
+  await loadDir(p, selectName ? [selectName] : []);
+}
+
+function goHome(p = P()) {
+  p.stack = []; p.rootId = null; p.entries = []; p.sel.clear(); p.focus = null; p.filter = ''; p.search.value = '';
+  setActive(p.i);
+  renderRoots(); renderPins(); renderPane(p); updateUi(); renderPreview();
+}
+
+async function recordRecent(p, e) {
+  if (!e || e.isDir) return;
+  const path = p.stack.slice(1).map((s) => s.name);
+  const key = p.rootId + ':' + [...path, e.name].join('/');
+  state.recent = [{ key, name: e.name, kind: e.kind, rootId: p.rootId, path, handle: e.handle, dir: cwd(p), dirName: p.stack.at(-1)?.name, mtime: e.mtime, time: Date.now() },
+    ...state.recent.filter((x) => x.key !== key)].slice(0, 16);
+  await saveRecent();
+}
+async function openRecent(i) {
+  const r = state.recent[i]; if (!r) return;
+  if (isGoogle(r.kind)) return openGoogle({ name: r.name, kind: r.kind, handle: r.handle, mtime: r.mtime });
+  await navigateTo(P(), r.rootId, r.path, r.dir, r.dirName, r.name);
+  if (byName(r.name)) openPreview(r.name);
+}
+
+function homeHtml(p) {
+  if (!('showDirectoryPicker' in window)) return welcomeHtml(p);
+  const pins = state.pins.map((x) => `<div class="home-tile" role="button" tabindex="0" data-pin="${x.id}" title="${esc(pathLabel(x.rootId, x.path))}">
+      ${icon('folder', 40, '', pinColor(x))}<div><b>${esc(x.name)}</b><small>${esc(pathLabel(x.rootId, x.path.slice(0, -1)) || 'Przypięty folder')}</small></div></div>`).join('');
+  const roots = state.roots.map((r) => `<div class="home-tile" role="button" tabindex="0" data-home-root="${r.id}">
+      ${icon('folder', 40, '', rootColor(r.id))}<div><b>${esc(r.name)}</b><small>Miejsce</small></div></div>`).join('') +
+    `<div class="home-tile add" role="button" tabindex="0" data-welcome="add"><svg viewBox="0 0 24 24" width="40" height="40"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg><div><b>Dodaj folder</b><small>z Chromebooka</small></div></div>`;
+  const recent = state.recent.map((r, i) => `<div class="row home-row" role="button" tabindex="0" data-recent="${i}">
+      <div class="name">${icon(r.kind)}<span>${esc(r.name)}</span></div>
+      <div class="meta loc">${esc(pathLabel(r.rootId, r.path) || r.dirName || '')}</div>
+      <div class="meta">${fmtDate(r.time)}</div></div>`).join('');
+  return `<div class="home">
+    <section><h2>Przypięte foldery</h2>
+      ${pins ? `<div class="home-grid">${pins}</div>` : '<p class="hint">Kliknij folder prawym przyciskiem i wybierz „Przypnij do panelu i Startu”.</p>'}</section>
+    <section><h2>Miejsca</h2><div class="home-grid">${roots}</div></section>
+    <section><h2>Ostatnie pliki</h2>
+      ${recent ? `<div class="home-list">${recent}</div>` : '<p class="hint">Tu pojawią się pliki, które otworzysz lub obejrzysz w podglądzie.</p>'}</section>
+  </div>`;
+}
+
+function renderPins() {
+  const p = P();
+  const curKey = p.rootId + ':' + p.stack.slice(1).map((s) => s.name).join('/');
+  $('#homeNav').classList.toggle('active', !cwd(p));
+  $('#pinsTitle').hidden = !state.pins.length;
+  $('#pins').innerHTML = state.pins.map((x) => `<li><div class="nav-item ${cwd(p) && x.rootId + ':' + x.path.join('/') === curKey ? 'active' : ''}" role="button" tabindex="0" data-pinned="${x.id}" title="${esc(pathLabel(x.rootId, x.path))}">
+      ${icon('folder', 20, '', pinColor(x))}<span class="label">${esc(x.name)}</span>
+      <button class="x" data-unpin="${x.id}" title="Odepnij" aria-label="Odepnij">✕</button></div></li>`).join('');
+}
+
+/* ---------- sortowanie ---------- */
+const SORTS = [['name', 'Nazwa'], ['type', 'Typ'], ['mtime', 'Data modyfikacji'], ['size', 'Rozmiar']];
+const sortLabel = () => `${SORTS.find(([k]) => k === state.sortKey)?.[1] || 'Nazwa'} ${state.sortDir > 0 ? '↑' : '↓'}`;
+function setSort(key, dir) {
+  state.sortKey = key; state.sortDir = dir;
+  localStorage.setItem('sortKey', key); localStorage.setItem('sortDir', dir);
+  shown().forEach(renderPane);
+  updateUi();
+}
+function sortMenu(x, y) {
+  const check = (on) => `<svg viewBox="0 0 24 24" width="20" height="20" style="visibility:${on ? 'visible' : 'hidden'}"><path d="M9 16.2L4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z"/></svg>`;
+  showMenu(x, y, [
+    ...SORTS.map(([k, l]) => ({ label: l, icon: check(state.sortKey === k), run: () => setSort(k, k === state.sortKey ? state.sortDir : (k === 'mtime' || k === 'size' ? -1 : 1)) })),
+    '-',
+    { label: 'Rosnąco', icon: check(state.sortDir > 0), run: () => setSort(state.sortKey, 1) },
+    { label: 'Malejąco', icon: check(state.sortDir < 0), run: () => setSort(state.sortKey, -1) },
+  ]);
+}
+
 async function renameRoot(id) {
   const r = state.roots.find((x) => x.id === id); if (!r) return;
   const v = await ask({ title: 'Zmień nazwę miejsca', text: 'Nazwa widoczna tylko w tej aplikacji – folder na dysku pozostanie bez zmian.', label: 'Nazwa', value: r.name, ok: 'Zmień' });
@@ -418,6 +582,7 @@ function renderAll() {
     : '<svg viewBox="0 0 24 24"><path d="M3 5h18v2H3zm0 6h18v2H3zm0 6h18v2H3z"/></svg>';
   $('#viewBtn').title = state.view === 'list' ? 'Widok siatki' : 'Widok listy';
   $('#dualBtn').classList.toggle('on', state.dual);
+  $('#sortBtn').title = 'Sortowanie: ' + sortLabel();
   $('#dualBtn').title = state.dual ? 'Jeden panel (Ctrl+D)' : 'Widok dwupanelowy (Ctrl+D)';
   $('#previewBtn').classList.toggle('on', state.preview);
   $('#preview').classList.toggle('off', !state.preview);
@@ -428,10 +593,11 @@ function renderAll() {
 function renderPane(p) {
   const files = p.files;
   files.className = 'files ' + state.view;
-  p.crumbs.innerHTML = p.stack.map((s, i) => `<li><button data-crumb="${i}" title="${esc(s.name)}">${esc(s.name)}</button></li>`).join('');
-  p.up.disabled = p.stack.length < 2;
+  p.crumbs.innerHTML = `<li><button data-home title="Start" aria-label="Start" class="home-crumb"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/></svg>${p.stack.length ? '' : '<span>Start</span>'}</button></li>` +
+    p.stack.map((s, i) => `<li><button data-crumb="${i}" title="${esc(s.name)}">${esc(s.name)}</button></li>`).join('');
+  p.up.disabled = p.stack.length < 1;
 
-  if (!cwd(p)) { files.innerHTML = welcomeHtml(p); return; }
+  if (!cwd(p)) { files.className = 'files'; files.innerHTML = homeHtml(p); return; }
   const list = visible(p);
   const cut = state.clip?.mode === 'cut' && state.clip.src === cwd(p) ? new Set(state.clip.items.map((h) => h.name)) : null;
   const cls = (e) => (p.sel.has(e.name) ? ' sel' : '') + (cut?.has(e.name) ? ' cut' : '');
@@ -459,7 +625,7 @@ function renderPane(p) {
         <div class="thumb${t ? ' has' : ''}" data-kind="${e.kind}">${t || ic(e, 64)}</div></div>`;
     }).join('');
     files.innerHTML = (dirs.length ? `<div class="grid-title">Foldery</div><div class="grid-wrap folders">${dirHtml}</div>` : '') +
-      (fls.length ? `<div class="grid-title">Pliki</div><div class="grid-wrap">${fileHtml}</div>` : '');
+      (fls.length ? `<div class="grid-title">Pliki <button class="sort-chip" data-sortmenu title="Sortowanie">${sortLabel()}</button></div><div class="grid-wrap">${fileHtml}</div>` : '');
     files.querySelectorAll('.thumb:not(.has)').forEach((el) => thumbObserver.observe(el));
     files.querySelectorAll('.thumb img.remote').forEach(remoteFallback);
   }
@@ -529,7 +695,8 @@ function welcomeHtml(p) {
 }
 
 function renderRoots() {
-  const activeRoot = P().rootId;
+  renderPins();
+  const activeRoot = cwd(P()) ? P().rootId : null;
   $('#roots').innerHTML = state.roots.map((r) => `<li><div class="nav-item ${r.id === activeRoot ? 'active' : ''}" role="button" tabindex="0" data-root="${r.id}">
       ${icon('folder', 20, '', rootColor(r.id))}<span class="label" title="${esc(r.name)}">${esc(r.name)}</span>
       ${r.temp ? '' : `<button class="x" data-unroot="${r.id}" title="Usuń z listy (pliki zostaną)" aria-label="Usuń z listy">✕</button>`}
@@ -568,7 +735,7 @@ function updateUi() {
   const where = state.dual ? `<span>Panel ${state.active === 0 ? 'lewy' : 'prawy'}</span>` : '';
   $('#status').innerHTML = has
     ? `${where}<span>${visible(p).length} elem.</span>${sel.length ? `<span>Zaznaczono: ${sel.length}${total ? ' · ' + fmtSize(total) : ''}</span>` : ''}${state.clip ? `<span class="clip">Schowek: ${state.clip.items.length} (${state.clip.mode === 'cut' ? 'wycięte' : 'skopiowane'})</span>` : ''}`
-    : `${where}<span>Nie wybrano folderu</span>`;
+    : `${where}<span>Start · przypięte: ${state.pins.length} · miejsca: ${state.roots.length}</span>`;
 }
 
 /* ============================================================
@@ -704,6 +871,7 @@ async function openEntry(e, p = P()) {
     p.focus = null;
     return loadDir(p, []);
   }
+  recordRecent(p, e);
   if (isGoogle(e.kind)) return openGoogle(e);
   openPreview(e.name);
 }
@@ -717,6 +885,7 @@ function togglePreviewWindow(forceOpen = false) {
   const e = p.focus && byName(p.focus, p);
   if (!e) return toast('Zaznacz plik, aby zobaczyć podgląd');
   if (qvOpen() && QV.name === e.name && !forceOpen) { QV.win.close(); QV.win = null; return; }
+  recordRecent(p, e);
   if (!qvOpen()) {
     QV.win = window.open('preview.html', 'pliki-podglad', 'popup,width=1000,height=760');
     if (!QV.win) return toast('Przeglądarka zablokowała okno podglądu – zezwól na wyskakujące okna dla tej strony');
@@ -760,6 +929,10 @@ addEventListener('message', (ev) => {
   if (ev.data?.type === 'nav') moveSel(ev.data.step, false);
 });
 
+/* ---------- pliki Google: osobne okno zamiast karty przeglądarki ---------- */
+const gWinFeatures = () => (localStorage.getItem('gWindow') === '0' ? undefined : 'popup,width=1280,height=880');
+const openGWin = (url) => window.open(url, '_blank', gWinFeatures());
+
 /* ---------- pliki Google: identyfikator z pliku lub z Dysku ---------- */
 const googleResolved = new Map();
 async function resolveGoogle(e, interactive = false) {
@@ -785,7 +958,7 @@ setGoogleResolver((e) => resolveGoogle(e, false));
 async function openGoogle(e) {
   // Okno otwieramy od razu (w ramach kliknięcia), żeby przeglądarka go nie zablokowała
   const needLogin = Google.connected && !Google.canRead();
-  let win = needLogin ? null : window.open('about:blank', '_blank');
+  let win = needLogin ? null : openGWin('about:blank');
   try {
     let g = await resolveGoogle(e, false);
     if (!g.id && Google.connected && needLogin) g = await resolveGoogle(e, true);
@@ -797,7 +970,7 @@ async function openGoogle(e) {
       return;
     }
     if (win && !win.closed) win.location.href = g.url;
-    else if (!window.open(g.url, '_blank')) toast(`Gotowe: „${g.base}”`, { label: 'Otwórz', run: () => window.open(g.url, '_blank') });
+    else if (!openGWin(g.url)) toast(`Gotowe: „${g.base}”`, { label: 'Otwórz', run: () => openGWin(g.url) });
   } catch (err) {
     win?.close();
     toast(err.message || String(err));
@@ -974,15 +1147,15 @@ const Google = {
   // Otwórz kartę: jeśli przeglądarka zablokuje okno, pokaż przycisk
   show(url, name, win) {
     if (win && !win.closed) { win.location.href = url; return; }
-    const w = window.open(url, '_blank');
-    if (!w) toast(`Utworzono „${name}”`, { label: 'Otwórz', run: () => window.open(url, '_blank') });
+    const w = openGWin(url);
+    if (!w) toast(`Utworzono „${name}”`, { label: 'Otwórz', run: () => openGWin(url) });
   },
 
   async create(type) {
     const t = this.types[type];
     if (!this.connected) {
       // Tryb szybki: bez konfiguracji, nowy plik w Dokumentach Google na Twoim koncie
-      window.open(t.quick, '_blank');
+      openGWin(t.quick);
       if (!localStorage.getItem('gHintShown')) {
         localStorage.setItem('gHintShown', '1');
         toast('Otwarto nową kartę. Połącz z Google, by nadawać nazwy i zapisywać skróty w folderach.', { label: 'Połącz', run: () => openSettings() });
@@ -997,7 +1170,7 @@ const Google = {
     if (!r) return;
     const name = r.value || t.def;
     if (dir) localStorage.setItem('gShortcut', r.checked ? '1' : '0');
-    const win = this.hasToken() ? window.open('about:blank', '_blank') : null;
+    const win = this.hasToken() ? openGWin('about:blank') : null;
     await busy('Tworzenie w Google', async () => {
       try {
         const meta = { name, mimeType: t.mime, ...(this.folderId ? { parents: [this.folderId] } : {}) };
@@ -1025,7 +1198,7 @@ const Google = {
     const r = await ask({ title: 'Otwórz jako ' + t.short, text: `Plik „${e.name}” zostanie przesłany na Dysk Google i przekonwertowany. Oryginał zostanie nietknięty.`,
       label: 'Nazwa na Dysku', value: base, ok: 'Prześlij i otwórz', checkbox: { label: 'Zapisz skrót obok oryginału', checked: localStorage.getItem('gShortcut') !== '0' } });
     if (!r) return;
-    const win = this.hasToken() ? window.open('about:blank', '_blank') : null;
+    const win = this.hasToken() ? openGWin('about:blank') : null;
     await busy('Przesyłanie na Dysk Google', async () => {
       try {
         const file = await e.handle.getFile();
@@ -1086,7 +1259,8 @@ function renderGoogleSide() {
   const rec = Google.recent();
   $('#gRecentTitle').hidden = !rec.length;
   const kmap = { document: 'gdoc', spreadsheet: 'gsheet', presentation: 'gslide', form: 'gform' };
-  $('#gRecent').innerHTML = rec.map((r) => `<li><a class="nav-item" href="${esc(r.url)}" target="_blank" rel="noopener">${icon(kmap[r.type] || 'gdoc', 18)}<span class="label" title="${esc(r.name)}">${esc(r.name)}</span></a></li>`).join('');
+  document.querySelectorAll('[data-gnew] .gdot').forEach((d) => { d.outerHTML = icon(kmap[d.parentElement.dataset.gnew], 20); });
+  $('#gRecent').innerHTML = rec.map((r) => `<li><a class="nav-item" href="${esc(r.url)}" target="_blank" rel="noopener" data-gurl="${esc(r.url)}">${icon(kmap[r.type] || 'gdoc', 18)}<span class="label" title="${esc(r.name)}">${esc(r.name)}</span></a></li>`).join('');
 }
 
 async function openSettings() {
@@ -1104,10 +1278,12 @@ async function openSettings() {
     <input type="text" id="gCid" placeholder="123…apps.googleusercontent.com" value="${esc(Google.clientId)}" spellcheck="false">
     <label for="gFid">ID folderu na Dysku (opcjonalnie – domyślnie „Mój dysk”)</label>
     <input type="text" id="gFid" placeholder="np. 1AbCdEf…" value="${esc(Google.folderId)}" spellcheck="false">
-    <p style="margin-top:10px;font-size:12px">Aplikacja prosi tylko o zakres <code>drive.file</code> – widzi wyłącznie pliki, które sama utworzyła.</p>`;
+    <label class="check"><input type="checkbox" id="gWin" ${localStorage.getItem('gWindow') === '0' ? '' : 'checked'}> Otwieraj pliki Google w osobnym oknie (bez kart przeglądarki)</label>
+    <p style="margin-top:10px;font-size:12px">Tworzenie plików wymaga zakresu <code>drive.file</code>. Otwieranie i podgląd Twoich plików z Dysku – zgody na odczyt Dysku (aplikacja poprosi o nią przy pierwszym użyciu).</p>`;
   const r = await ask({ title: 'Połączenie z Google', html, input: false, ok: 'Zapisz' });
   if (!r) return;
   const cid = $('#gCid').value.trim(), fid = $('#gFid').value.trim();
+  localStorage.setItem('gWindow', $('#gWin').checked ? '1' : '0');
   if (cid && !/\.apps\.googleusercontent\.com$/.test(cid)) return toast('To nie wygląda na identyfikator klienta OAuth');
   if (cid !== Google.clientId) Google.disconnect();
   cid ? localStorage.setItem('gClientId', cid) : localStorage.removeItem('gClientId');
@@ -1156,7 +1332,9 @@ function newMenuItems() {
 function contextItems() {
   const sel = selected();
   const dualOk = state.dual && !!cwd(other());
-  if (!sel.length) return [...newMenuItems(), '-', { label: 'Wklej', run: actions.paste, disabled: !state.clip, kbd: 'Ctrl+V' }, { label: 'Zaznacz wszystko', run: actions.selectAll, kbd: 'Ctrl+A' }];
+  if (!sel.length) return [...newMenuItems(), '-', { label: 'Wklej', run: actions.paste, disabled: !state.clip, kbd: 'Ctrl+V' }, { label: 'Zaznacz wszystko', run: actions.selectAll, kbd: 'Ctrl+A' },
+    { label: 'Sortuj według…', run: () => { const r = P().files.getBoundingClientRect(); sortMenu(r.left + 40, r.top + 40); } },
+    { label: 'Przypnij ten folder', run: () => pinFolder(P(), null) }];
   const one = sel.length === 1 ? sel[0] : null;
   const target = one && Google.targetFor(one);
   return [
@@ -1164,6 +1342,7 @@ function contextItems() {
     { label: 'Podgląd w oknie', run: () => togglePreviewWindow(true), disabled: !one, kbd: 'Spacja' },
     ...(one && !one.isDir && !isGoogle(one.kind) ? [{ label: 'Otwórz w nowej karcie', run: () => openInTab(one) }] : []),
     ...(one?.isDir && state.dual ? [{ label: 'Otwórz w drugim panelu', run: () => openInOther(one) }] : []),
+    ...(one?.isDir ? [{ label: 'Przypnij do panelu i Startu', icon: '<svg viewBox="0 0 24 24" width="20" height="20"><path d="M16 9V4h1V2H7v2h1v5l-2 2v2h5.2v7h1.6v-7H18v-2z"/></svg>', run: () => pinFolder(P(), one.name) }] : []),
     ...(target ? [{ label: 'Otwórz jako ' + Google.types[target].short, icon: icon(target === 'document' ? 'gdoc' : target === 'spreadsheet' ? 'gsheet' : 'gslide', 20), run: () => Google.convert(one) }] : []),
     '-',
     { label: 'Kopiuj', run: actions.copy, kbd: 'Ctrl+C' },
@@ -1222,6 +1401,14 @@ function bindPane(p) {
   p.root.addEventListener('focusin', () => setActive(p.i));
 
   files.addEventListener('click', (ev) => {
+    const pinT = ev.target.closest('[data-pin]');
+    if (pinT) return openPin(pinT.dataset.pin, p);
+    const hr = ev.target.closest('[data-home-root]');
+    if (hr) return openRoot(hr.dataset.homeRoot, p);
+    const rc = ev.target.closest('[data-recent]');
+    if (rc) { setActive(p.i); return openRecent(+rc.dataset.recent); }
+    const sm = ev.target.closest('[data-sortmenu]');
+    if (sm) { const r = sm.getBoundingClientRect(); ev.stopPropagation(); return sortMenu(r.left, r.bottom + 4); }
     const wr = ev.target.closest('[data-welcome-root]');
     if (wr) return openRoot(wr.dataset.welcomeRoot, p);
     const w = ev.target.closest('[data-welcome]');
@@ -1242,8 +1429,17 @@ function bindPane(p) {
     const item = ev.target.closest('[data-name]');
     if (item) openEntry(byName(item.dataset.name, p), p);
   });
+  files.addEventListener('keydown', (ev) => {
+    if (cwd(p) || (ev.key !== 'Enter' && ev.key !== ' ')) return;
+    const t = ev.target.closest('[data-pin], [data-home-root], [data-recent], [data-welcome]');
+    if (t) { ev.preventDefault(); ev.stopPropagation(); t.click(); }
+  });
   files.addEventListener('contextmenu', (ev) => {
     setActive(p.i);
+    const pinT = ev.target.closest('[data-pin]');
+    if (pinT) { ev.preventDefault(); return pinMenu(pinT.dataset.pin, ev.clientX, ev.clientY); }
+    const hr = ev.target.closest('[data-home-root]');
+    if (hr) { ev.preventDefault(); return rootMenu(hr.dataset.homeRoot, ev.clientX, ev.clientY); }
     if (!cwd(p)) return;
     ev.preventDefault();
     const item = ev.target.closest('[data-name]');
@@ -1344,6 +1540,7 @@ function bindPane(p) {
 
   p.up.onclick = () => { setActive(p.i); actions.up(p); };
   p.crumbs.onclick = (ev) => {
+    if (ev.target.closest('[data-home]')) return goHome(p);
     const b = ev.target.closest('[data-crumb]');
     if (!b) return;
     const i = +b.dataset.crumb;
@@ -1413,10 +1610,19 @@ function bind() {
     if (un) { ev.stopPropagation(); return removeRoot(un.dataset.unroot); }
     const r = ev.target.closest('[data-root]');
     if (r) return openRoot(r.dataset.root);
+    const up = ev.target.closest('[data-unpin]');
+    if (up) { ev.stopPropagation(); return unpin(up.dataset.unpin); }
+    const pn = ev.target.closest('[data-pinned]');
+    if (pn) return openPin(pn.dataset.pinned);
+    if (ev.target.closest('#homeNav')) { $('#sidebar').classList.remove('open'); return goHome(); }
+    const gl = ev.target.closest('[data-gurl]');
+    if (gl && gWinFeatures()) { ev.preventDefault(); return openGWin(gl.dataset.gurl); }
     const g = ev.target.closest('[data-gnew]');
     if (g) return Google.create(g.dataset.gnew);
   });
   $('#sidebar').addEventListener('contextmenu', (ev) => {
+    const pn = ev.target.closest('[data-pinned]');
+    if (pn) { ev.preventDefault(); return pinMenu(pn.dataset.pinned, ev.clientX, ev.clientY); }
     const r = ev.target.closest('[data-root]');
     if (!r) return;
     ev.preventDefault();
@@ -1429,8 +1635,8 @@ function bind() {
     renderThemeBtn();
   };
   $('#sidebar').addEventListener('keydown', (ev) => {
-    const r = ev.target.closest('[data-root]');
-    if (r && (ev.key === 'Enter' || ev.key === ' ')) { ev.preventDefault(); openRoot(r.dataset.root); }
+    const r = ev.target.closest('[data-root], [data-pinned]');
+    if (r && (ev.key === 'Enter' || ev.key === ' ')) { ev.preventDefault(); r.click(); }
   });
   $('#addRoot').onclick = addRoot;
   $('#settingsBtn').onclick = openSettings;
@@ -1438,6 +1644,7 @@ function bind() {
   $('#menuBtn').onclick = (ev) => { $('#sidebar').classList.toggle('open'); ev.stopPropagation(); };
   $('#viewBtn').onclick = () => { state.view = state.view === 'list' ? 'grid' : 'list'; localStorage.setItem('view', state.view); renderAll(); };
   $('#dualBtn').onclick = toggleDual;
+  $('#sortBtn').onclick = (ev) => { const r = ev.currentTarget.getBoundingClientRect(); ev.stopPropagation(); sortMenu(r.right - 220, r.bottom + 4); };
   $('#previewBtn').onclick = togglePreview;
 
   document.addEventListener('click', (ev) => {
@@ -1566,12 +1773,10 @@ async function init() {
   if (state.dual) state.preview = false;
   renderAll();
   renderPreview();
-  // Automatycznie otwórz ostatnie miejsca, jeśli zgoda nadal obowiązuje
-  const first = localStorage.getItem('lastRoot') || (DEMO ? state.roots[0]?.id : null);
-  if (first) await tryOpen(first, panes[0]);
-  if (state.dual) {
-    const second = localStorage.getItem('lastRoot1') || first;
-    if (second) await tryOpen(second, panes[1]);
+  // Aplikacja zaczyna od ekranu Start (tryb demo – od razu folder testowy)
+  if (DEMO && state.roots[0]) {
+    await tryOpen(state.roots[0].id, panes[0]);
+    if (state.dual) await tryOpen(state.roots[0].id, panes[1]);
   }
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     navigator.serviceWorker.register('sw.js').then((reg) => {

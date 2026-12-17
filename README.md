@@ -3,6 +3,10 @@
 Aplikacja w czystym HTML/CSS/JS (bez kompilacji). Działa w Chrome na ChromeOS, Windows, macOS i Linuksie.
 
 ## Funkcje
+- **Ekran Start** (jak „Strona główna” w Eksploratorze Windows): przypięte foldery, miejsca i ostatnie pliki
+- **Przypinanie folderów** do panelu bocznego i ekranu Start (prawy przycisk → Przypnij)
+- **Sortowanie** według nazwy, typu, daty modyfikacji lub rozmiaru – przycisk w pasku, w obu widokach
+- Pliki Google otwierane w osobnym oknie, bez kart przeglądarki (do wyłączenia w „Połączenie z Google”)
 - Przeglądanie folderów z dysku (File System Access API) – „Miejsca” są zapamiętywane
 - Widok listy i siatki w stylu Dysku Google – miniatury z zawartością: zdjęcia, pierwsza klatka wideo, pierwsza strona PDF, dokumenty Word/Excel/PowerPoint, pliki tekstowe, Dokumenty Google
 - Ikony typów plików jak na Dysku Google, **kolory folderów** (prawy przycisk → Kolor folderu)

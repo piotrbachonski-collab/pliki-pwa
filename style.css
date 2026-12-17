@@ -275,3 +275,24 @@ body.qv { display: flex; flex-direction: column; height: 100vh; background: var(
 .qv-center { display: flex; flex-direction: column; align-items: center; gap: 16px; color: var(--muted); text-align: center; }
 .qv-center audio { width: min(480px, 80vw); }
 .qv-foot { padding: 6px 16px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--line); }
+
+/* ekran Start */
+.home { padding: 8px 12px 32px; max-width: 1200px; }
+.home section { margin-bottom: 18px; }
+.home h2 { font-size: 15px; font-weight: 500; margin: 14px 4px 10px; }
+.home .hint { color: var(--muted); margin: 0 4px; font-size: 13px; }
+.home-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
+.home-tile { display: flex; align-items: center; gap: 14px; padding: 14px 16px; border-radius: var(--radius); background: var(--side); cursor: pointer; border: 1px solid transparent; min-width: 0; }
+.home-tile:hover, .home-tile:focus-visible { border-color: var(--line); box-shadow: 0 1px 3px rgba(0,0,0,.12); outline: none; }
+.home-tile div { display: flex; flex-direction: column; min-width: 0; }
+.home-tile b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.home-tile small { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.home-tile.add { color: var(--accent); background: none; border: 1px dashed var(--line); }
+.home-list .row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 150px; cursor: pointer; }
+.app.dual .home-list .row { grid-template-columns: minmax(0, 1fr) 120px; }
+.app.dual .home-list .row .loc { display: none; }
+.home-crumb { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+.crumbs li:only-child .home-crumb { color: var(--text); font-weight: 500; }
+.sort-chip { margin-left: 8px; border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 2px 10px; font-size: 12px; color: var(--muted); }
+.sort-chip:hover { background: var(--hover); color: var(--text); }
+.grid-title { display: flex; align-items: center; }
