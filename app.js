@@ -1042,10 +1042,9 @@ async function renderPreview(edit = false) {
       ${isGoogle(e.kind) ? '' : `<dt>Rozmiar</dt><dd>${fmtSize(file.size)}</dd>`}<dt>Zmieniono</dt><dd>${new Date(file.lastModified).toLocaleString('pl-PL')}</dd></dl>
     <div class="pv-actions">
       <button class="btn" data-pv="window" title="Spacja">Podgląd w oknie</button>
-      ${isGoogle(e.kind) ? '<button class="btn primary" data-pv="gopen">Otwórz w Google</button>' : '<button class="btn primary" data-pv="tab">Otwórz w nowej karcie</button>'}
+      ${isGoogle(e.kind) ? '<button class="btn primary" data-pv="gopen">Otwórz w Google</button>' : Google.officeTarget(e) ? `<button class="btn primary" data-pv="office">Otwórz w ${Google.officeApp[Google.officeTarget(e)]}</button>` : '<button class="btn primary" data-pv="tab">Otwórz w nowej karcie</button>'}
       ${isText(e) && !edit && file.size < 2e6 ? '<button class="btn" data-pv="edit">Edytuj</button>' : ''}
       <button class="btn" data-pv="download">Pobierz</button>
-      ${Google.officeTarget(e) ? `<button class="btn" data-pv="office">Otwórz w ${Google.officeApp[Google.officeTarget(e)]}</button>` : ''}
       ${target ? `<button class="btn" data-pv="convert">${Google.officeTarget(e) ? 'Konwertuj na' : 'Otwórz jako'} ${esc(Google.types[target].short)}</button>` : ''}
     </div>${body}`;
   if (edit) $('#pvEdit')?.focus();
