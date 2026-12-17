@@ -1,0 +1,74 @@
+// Okno podglądu (otwierane spacją). Dane przychodzą z głównego okna przez postMessage.
+import { $, esc, KIND, extOf, isText, isOffice, isGoogle, icon, fmtSize, initTheme } from './common.js';
+import { officeContent } from './office.js';
+import { officeHtml } from './thumbs.js';
+
+initTheme();
+let url = null, seq = 0, current = null;
+const send = (msg) => window.opener?.postMessage(msg, location.origin);
+
+addEventListener('message', (ev) => {
+  if (ev.origin !== location.origin || ev.source !== window.opener) return;
+  if (ev.data?.type === 'show') show(ev.data);
+});
+send({ type: 'ready' });
+
+async function show(d) {
+  const my = ++seq;
+  current = d;
+  if (url) { URL.revokeObjectURL(url); url = null; }
+  document.title = d.name + ' – podgląd';
+  $('#qvIcon').innerHTML = icon(d.kind, 24, '', d.color);
+  $('#qvName').textContent = d.name;
+  $('#qvMeta').textContent = [KIND[d.kind]?.t, d.isDir ? `${d.count ?? 0} elem.` : (isGoogle(d.kind) ? '' : fmtSize(d.size))].filter(Boolean).join(' · ');
+  $('#qvPos').textContent = d.total > 1 ? `${d.index + 1} / ${d.total}` : '';
+  const body = $('#qvBody');
+  const actions = [];
+  let html = '';
+  const f = d.file;
+  if (d.isDir) {
+    html = `<div class="qv-center">${icon('folder', 120, '', d.color)}<p>Folder · ${d.count ?? 0} elem.</p></div>`;
+  } else if (isGoogle(d.kind)) {
+    const g = d.g || {};
+    actions.push(`<a class="btn primary" href="${esc(g.url)}" target="_blank" rel="noopener">${g.found ? 'Otwórz w Google' : 'Szukaj na Dysku'}</a>`);
+    html = g.previewUrl
+      ? `<iframe class="qv-frame" src="${esc(g.previewUrl)}" title="Podgląd pliku Google" allow="fullscreen"></iframe>
+         <p class="qv-note">Nie widzisz podglądu? Zaloguj się w Chrome na konto Google, do którego należy plik, albo kliknij „Otwórz w Google”.</p>`
+      : `<div class="qv-center">${icon(d.kind, 120)}<p>${g.found ? 'Ten plik Google otworzysz w przeglądarce.' : 'Nie udało się odczytać adresu pliku – wyszukaj go na Dysku.'}</p></div>`;
+  } else if (f) {
+    url = URL.createObjectURL(f);
+    actions.push(`<a class="btn" href="${url}" target="_blank">Otwórz w nowej karcie</a>`);
+    if (d.kind === 'image') html = `<img class="qv-media" src="${url}" alt="">`;
+    else if (d.kind === 'video') html = `<video class="qv-media" src="${url}" controls autoplay></video>`;
+    else if (d.kind === 'audio') html = `<div class="qv-center">${icon('audio', 120)}<audio src="${url}" controls autoplay></audio></div>`;
+    else if (d.kind === 'pdf') html = `<iframe class="qv-frame" src="${url}" title="PDF"></iframe>`;
+    else if (isOffice(d.name)) {
+      body.innerHTML = `<div class="empty">Wczytywanie…</div>`;
+      const c = await officeContent(f, extOf(d.name), true);
+      if (my !== seq) return;
+      html = officeHtml(c, true) || noPreview(d);
+    } else if (isText({ kind: d.kind, name: d.name, type: f.type }) && f.size < 5e6) {
+      const text = await f.text();
+      if (my !== seq) return;
+      html = `<pre class="qv-text">${esc(text)}</pre>`;
+    } else html = noPreview(d);
+  } else html = noPreview(d);
+  if (my !== seq) return;
+  $('#qvActions').innerHTML = actions.join('');
+  body.innerHTML = html;
+  body.scrollTop = 0;
+}
+
+const noPreview = (d) => `<div class="qv-center">${icon(d.kind, 120)}<p>Brak podglądu dla tego typu pliku.</p></div>`;
+
+$('#qvPrev').onclick = () => send({ type: 'nav', step: -1 });
+$('#qvNext').onclick = () => send({ type: 'nav', step: 1 });
+$('#qvClose').onclick = () => close();
+addEventListener('keydown', (ev) => {
+  if (ev.target.matches('input, textarea')) return;
+  if (ev.key === ' ' || ev.key === 'Escape') { ev.preventDefault(); close(); }
+  else if (ev.key === 'ArrowRight' || ev.key === 'ArrowDown') { ev.preventDefault(); send({ type: 'nav', step: 1 }); }
+  else if (ev.key === 'ArrowLeft' || ev.key === 'ArrowUp') { ev.preventDefault(); send({ type: 'nav', step: -1 }); }
+});
+// Zamknij podgląd razem z głównym oknem
+setInterval(() => { if (!window.opener || window.opener.closed) close(); }, 2000);

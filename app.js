@@ -1,8 +1,9 @@
 // Pliki – menedżer plików PWA dla Chromebooka
 // Dostęp do plików: File System Access API. Google: Drive API v3 (zakres drive.file).
 
-const $ = (s, r = document) => r.querySelector(s);
-const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+import { $, esc, KIND, extOf, kindOf, isText, isOffice, isGoogle, icon, fmtSize, fmtDate, FOLDER_COLORS, THEMES, themePref, applyTheme, initTheme, googleInfo } from './common.js';
+import { officeContent } from './office.js';
+import { makeThumb, cachedThumb, officeHtml } from './thumbs.js';
 const DEMO = new URLSearchParams(location.search).has('demo');
 
 /* ============================================================
@@ -27,79 +28,6 @@ const idb = (() => {
   };
   return { get: (k) => run('readonly', (s) => s.get(k)), set: (k, v) => run('readwrite', (s) => s.put(v, k)) };
 })();
-
-/* ============================================================
-   Typy plików i ikony
-   ============================================================ */
-const EXT_KIND = {};
-Object.entries({
-  image: 'jpg jpeg png gif webp bmp svg avif ico',
-  video: 'mp4 webm mkv mov m4v ogv',
-  audio: 'mp3 wav ogg oga m4a flac aac opus',
-  pdf: 'pdf',
-  doc: 'doc docx odt rtf',
-  sheet: 'xls xlsx ods csv tsv',
-  slide: 'ppt pptx odp',
-  archive: 'zip rar 7z tar gz tgz bz2 xz',
-  code: 'js mjs ts jsx tsx json html htm css py java c cpp h cs go rs rb php sh xml yml yaml sql kt swift toml',
-  text: 'txt md log ini cfg conf srt',
-}).forEach(([k, list]) => list.split(' ').forEach((e) => (EXT_KIND[e] = k)));
-
-const KIND = {
-  folder: { c: '#5b8def', t: 'Folder' },
-  file: { c: '#9aa0a6', t: 'Plik' },
-  image: { c: '#d93025', t: 'Obraz' },
-  video: { c: '#e8710a', t: 'Wideo' },
-  audio: { c: '#9334e6', t: 'Dźwięk' },
-  pdf: { c: '#ea4335', t: 'PDF' },
-  doc: { c: '#4285f4', t: 'Dokument' },
-  sheet: { c: '#0f9d58', t: 'Arkusz' },
-  slide: { c: '#f4b400', t: 'Prezentacja' },
-  archive: { c: '#8d6e63', t: 'Archiwum' },
-  code: { c: '#12b5cb', t: 'Kod' },
-  text: { c: '#5f6368', t: 'Tekst' },
-  gdoc: { c: '#4285f4', t: 'Dokument Google', g: 'D' },
-  gsheet: { c: '#0f9d58', t: 'Arkusz Google', g: 'A' },
-  gslide: { c: '#f4b400', t: 'Prezentacja Google', g: 'P' },
-  gform: { c: '#7248b9', t: 'Formularz Google', g: 'F' },
-};
-// Skróty do plików Google zapisywane lokalnie jako małe pliki .html
-const GSHORT = { '.gdoc.html': 'gdoc', '.gsheet.html': 'gsheet', '.gslides.html': 'gslide', '.gform.html': 'gform' };
-
-const extOf = (n) => { const i = n.lastIndexOf('.'); return i > 0 ? n.slice(i + 1).toLowerCase() : ''; };
-function kindOf(name) {
-  const l = name.toLowerCase();
-  for (const [suf, k] of Object.entries(GSHORT)) if (l.endsWith(suf)) return k;
-  return EXT_KIND[extOf(name)] || 'file';
-}
-const isText = (e) => ['text', 'code'].includes(e.kind) || ['csv', 'tsv', 'svg'].includes(extOf(e.name)) || (e.type || '').startsWith('text/');
-
-function icon(kind, size = 24, cls = '') {
-  const k = KIND[kind] || KIND.file;
-  if (kind === 'folder') {
-    return `<svg class="${cls}" viewBox="0 0 24 24" width="${size}" height="${size}"><path fill="${k.c}" d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z"/></svg>`;
-  }
-  const g = k.g ? `<text x="12" y="17.5" text-anchor="middle" font-size="8" font-weight="700" fill="#fff" font-family="sans-serif">${k.g}</text>` : '';
-  return `<svg class="${cls}" viewBox="0 0 24 24" width="${size}" height="${size}"><path fill="${k.c}" d="M6 2h8l6 6v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z"/><path fill="#fff" fill-opacity=".45" d="M14 2v4a2 2 0 0 0 2 2h4z"/>${g}</svg>`;
-}
-
-const fmtSize = (b) => {
-  if (b == null) return '—';
-  if (b < 1024) return b + ' B';
-  const u = ['KB', 'MB', 'GB', 'TB']; let i = -1;
-  do { b /= 1024; i++; } while (b >= 1024 && i < u.length - 1);
-  return b.toLocaleString('pl-PL', { maximumFractionDigits: b < 10 ? 1 : 0 }) + ' ' + u[i];
-};
-const fmtDate = (t) => {
-  if (!t) return '—';
-  const d = new Date(t), now = new Date();
-  const time = d.toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' });
-  if (d.toDateString() === now.toDateString()) return 'dziś, ' + time;
-  const y = new Date(now); y.setDate(now.getDate() - 1);
-  if (d.toDateString() === y.toDateString()) return 'wczoraj, ' + time;
-  return d.toLocaleDateString('pl-PL', { day: 'numeric', month: 'short', year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric' });
-};
-
 
 /* ============================================================
    Stan: ustawienia wspólne + dwa niezależne panele
@@ -129,9 +57,22 @@ const panes = [0, 1].map((i) => {
     filter: '',
     focus: null,      // element w podglądzie
     seq: 0,
-    thumbs: [],
   };
 });
+/* ---------- kolory folderów (zapamiętywane po ścieżce) ---------- */
+let folderColors = {};
+try { folderColors = JSON.parse(localStorage.getItem('folderColors') || '{}'); } catch { /* */ }
+const saveColors = () => localStorage.setItem('folderColors', JSON.stringify(folderColors));
+const folderKey = (p, name) => p.rootId + ':' + [...p.stack.slice(1).map((s) => s.name), ...(name == null ? [] : [name])].join('/');
+const colorOf = (p, e) => (e.isDir ? folderColors[folderKey(p, e.name)] || null : null);
+const rootColor = (id) => folderColors[id + ':'] || null;
+function moveColorKeys(oldK, newK) {
+  for (const k of Object.keys(folderColors)) {
+    if (k === oldK || k.startsWith(oldK + '/')) { folderColors[newK + k.slice(oldK.length)] = folderColors[k]; delete folderColors[k]; }
+  }
+  saveColors();
+}
+
 const P = () => panes[state.active];
 const other = () => panes[1 - state.active];
 const shown = () => (state.dual ? panes : [panes[0]]);
@@ -237,6 +178,7 @@ const actions = {
       let done = false;
       if (typeof e.handle.move === 'function') { try { await e.handle.move(r.value); done = true; } catch { /* fallback */ } }
       if (!done) { await copyEntry(e.handle, dir, r.value); await dir.removeEntry(e.name, { recursive: true }); }
+      if (e.isDir) moveColorKeys(folderKey(P(), e.name), folderKey(P(), r.value));
       await reloadDir(dir, [r.value]);
     });
   },
@@ -262,6 +204,17 @@ const actions = {
     }
   },
   toGoogle() { const [e] = selected(); if (e) Google.convert(e); },
+  async color() {
+    const p = P();
+    const dirs = selected(p).filter((e) => e.isDir);
+    if (!dirs.length) return;
+    const c = await pickColor(dirs.length === 1 ? `Kolor folderu „${dirs[0].name}”` : `Kolor folderów (${dirs.length})`, colorOf(p, dirs[0]));
+    if (c === undefined) return;
+    for (const d of dirs) { const k = folderKey(p, d.name); if (c) folderColors[k] = c; else delete folderColors[k]; }
+    saveColors();
+    shown().forEach(renderPane);
+  },
+  quickLook() { togglePreviewWindow(); },
   selectAll() { const p = P(); visible(p).forEach((e) => p.sel.add(e.name)); refreshSel(p); },
   up(p = P()) { if (p.stack.length > 1) { const from = p.stack.pop().name; loadDir(p, [from]); } },
 };
@@ -330,6 +283,49 @@ async function addRoot() {
   await saveRoots();
   openRoot(r.id);
 }
+async function renameRoot(id) {
+  const r = state.roots.find((x) => x.id === id); if (!r) return;
+  const v = await ask({ title: 'Zmień nazwę miejsca', text: 'Nazwa widoczna tylko w tej aplikacji – folder na dysku pozostanie bez zmian.', label: 'Nazwa', value: r.name, ok: 'Zmień' });
+  if (!v || !v.value || v.value === r.name) return;
+  r.name = v.value;
+  await saveRoots();
+  for (const p of panes) if (p.rootId === id && p.stack[0]) p.stack[0].name = r.name;
+  renderAll();
+}
+async function colorRoot(id) {
+  const r = state.roots.find((x) => x.id === id); if (!r) return;
+  const c = await pickColor(`Kolor miejsca „${r.name}”`, rootColor(id));
+  if (c === undefined) return;
+  if (c) folderColors[id + ':'] = c; else delete folderColors[id + ':'];
+  saveColors();
+  renderRoots();
+}
+function rootMenu(id, x, y) {
+  const r = state.roots.find((q) => q.id === id); if (!r) return;
+  showMenu(x, y, [
+    { label: 'Otwórz', run: () => openRoot(id) },
+    ...(state.dual ? [{ label: 'Otwórz w drugim panelu', run: () => { setActive(1 - state.active); openRoot(id); } }] : []),
+    '-',
+    { label: 'Zmień nazwę…', run: () => renameRoot(id), disabled: !!r.temp },
+    { label: 'Kolor…', icon: icon('folder', 20, '', rootColor(id)), run: () => colorRoot(id) },
+    '-',
+    { label: 'Usuń z listy', run: () => removeRoot(id), disabled: !!r.temp },
+  ]);
+}
+
+function pickColor(title, current) {
+  const dlg = $('#dlg');
+  dlg.innerHTML = `<form method="dialog"><h2>${esc(title)}</h2>
+    <div class="swatches">${FOLDER_COLORS.map(([c, n]) => `<button class="swatch${(c || null) === (current || null) ? ' on' : ''}" value="${c || 'default'}" title="${n}">${icon('folder', 36, '', c)}<small>${n}</small></button>`).join('')}</div>
+    <div class="btns"><button class="btn" value="cancel">Anuluj</button></div></form>`;
+  return new Promise((res) => {
+    dlg.onclose = () => { const v = dlg.returnValue; res(!v || v === 'cancel' ? undefined : v === 'default' ? null : v); };
+    dlg.returnValue = '';
+    dlg.showModal();
+    dlg.querySelector('.swatch.on, .swatch')?.focus();
+  });
+}
+
 async function removeRoot(id) {
   state.roots = state.roots.filter((r) => r.id !== id);
   await saveRoots();
@@ -406,7 +402,12 @@ function visible(p = P()) {
 /* ============================================================
    Renderowanie
    ============================================================ */
+function renderThemeBtn() {
+  $('#themeState').textContent = THEMES[themePref()];
+}
+
 function renderAll() {
+  renderThemeBtn();
   const app = $('#app');
   app.classList.toggle('dual', state.dual);
   panes.forEach((p) => p.root.classList.toggle('active', p.i === state.active));
@@ -427,8 +428,6 @@ function renderAll() {
 function renderPane(p) {
   const files = p.files;
   files.className = 'files ' + state.view;
-  p.thumbs.forEach(URL.revokeObjectURL);
-  p.thumbs = [];
   p.crumbs.innerHTML = p.stack.map((s, i) => `<li><button data-crumb="${i}" title="${esc(s.name)}">${esc(s.name)}</button></li>`).join('');
   p.up.disabled = p.stack.length < 2;
 
@@ -436,6 +435,7 @@ function renderPane(p) {
   const list = visible(p);
   const cut = state.clip?.mode === 'cut' && state.clip.src === cwd(p) ? new Set(state.clip.items.map((h) => h.name)) : null;
   const cls = (e) => (p.sel.has(e.name) ? ' sel' : '') + (cut?.has(e.name) ? ' cut' : '');
+  const ic = (e, size = 24) => icon(e.kind, size, '', colorOf(p, e));
 
   if (!list.length) {
     files.innerHTML = `<div class="empty">${icon('folder', 72)}<p>${p.filter ? 'Brak wyników dla „' + esc(p.filter) + '”' : 'Ten folder jest pusty'}</p><small>Przeciągnij tu pliki albo użyj przycisku „Nowy”</small></div>`;
@@ -443,29 +443,70 @@ function renderPane(p) {
     const h = (key, label, c = '') => `<button data-sort="${key}" class="${c} ${state.sortKey === key ? 'sorted' : ''}" data-arrow="${state.sortDir > 0 ? '↑' : '↓'}">${label}</button>`;
     files.innerHTML = `<div class="row head">${h('name', 'Nazwa')}${h('size', 'Rozmiar')}${h('type', 'Typ', 'type')}${h('mtime', 'Zmodyfikowano', 'date')}</div>` +
       list.map((e) => `<div class="row${cls(e)}" data-name="${esc(e.name)}" draggable="true">
-        <div class="name">${icon(e.kind)}<span title="${esc(e.name)}">${esc(e.name)}</span></div>
-        <div class="meta">${e.isDir ? '—' : fmtSize(e.size)}</div>
+        <div class="name">${ic(e)}<span title="${esc(e.name)}">${esc(e.name)}</span></div>
+        <div class="meta">${e.isDir || isGoogle(e.kind) ? '—' : fmtSize(e.size)}</div>
         <div class="meta type">${KIND[e.kind].t}</div>
         <div class="meta date">${fmtDate(e.mtime)}</div></div>`).join('');
   } else {
-    files.innerHTML = '<div class="grid-wrap">' + list.map((e) => `<div class="tile${cls(e)}" data-name="${esc(e.name)}" draggable="true">
-        <div class="thumb">${icon(e.kind, 56)}</div>
-        <div class="tname">${icon(e.kind, 18)}<span title="${esc(e.name)}">${esc(e.name)}</span></div></div>`).join('') + '</div>';
-    loadThumbs(p, list.filter((e) => e.kind === 'image' && e.size < 20e6).slice(0, 300));
+    // Siatka jak na Dysku Google: foldery jako kompaktowe kafelki, pliki z podglądem zawartości
+    const dirs = list.filter((e) => e.isDir), fls = list.filter((e) => !e.isDir);
+    const dirHtml = dirs.map((e) => `<div class="tile folder${cls(e)}" data-name="${esc(e.name)}" draggable="true">
+        <div class="tname">${ic(e)}<span title="${esc(e.name)}">${esc(e.name)}</span></div></div>`).join('');
+    const fileHtml = fls.map((e) => {
+      const t = cachedThumb(e);
+      return `<div class="tile${cls(e)}" data-name="${esc(e.name)}" draggable="true">
+        <div class="tname">${ic(e, 20)}<span title="${esc(e.name)}">${esc(e.name)}</span></div>
+        <div class="thumb${t ? ' has' : ''}" data-kind="${e.kind}">${t || ic(e, 64)}</div></div>`;
+    }).join('');
+    files.innerHTML = (dirs.length ? `<div class="grid-title">Foldery</div><div class="grid-wrap folders">${dirHtml}</div>` : '') +
+      (fls.length ? `<div class="grid-title">Pliki</div><div class="grid-wrap">${fileHtml}</div>` : '');
+    files.querySelectorAll('.thumb:not(.has)').forEach((el) => thumbObserver.observe(el));
+    files.querySelectorAll('.thumb img.remote').forEach(remoteFallback);
   }
 }
 
-async function loadThumbs(p, list) {
-  const seq = p.seq;
-  for (const e of list) {
-    if (seq !== p.seq || state.view !== 'grid') return;
-    const el = p.files.querySelector(`.tile[data-name="${CSS.escape(e.name)}"] .thumb`);
-    if (!el) continue;
-    try {
-      const url = URL.createObjectURL(await e.handle.getFile());
-      p.thumbs.push(url);
-      el.innerHTML = `<img src="${url}" alt="" loading="lazy">`;
-    } catch { /* pomiń */ }
+/* ---------- miniatury: wczytywane, gdy kafelek pojawi się na ekranie ---------- */
+const thumbQueue = [];
+let thumbRunning = 0;
+const thumbObserver = new IntersectionObserver((items) => {
+  for (const it of items) {
+    if (!it.isIntersecting) continue;
+    thumbObserver.unobserve(it.target);
+    const p = panes[+it.target.closest('.pane').dataset.pane];
+    thumbQueue.push({ p, seq: p.seq, name: it.target.parentElement.dataset.name });
+  }
+  pumpThumbs();
+}, { rootMargin: '300px' });
+
+function remoteFallback(img) {
+  img.addEventListener('error', () => {
+    const el = img.closest('.thumb');
+    if (!el) return;
+    el.classList.remove('has');
+    el.innerHTML = icon(el.dataset.kind, 64);
+  }, { once: true });
+}
+
+async function pumpThumbs() {
+  while (thumbRunning < 2 && thumbQueue.length) {
+    const job = thumbQueue.shift();
+    if (job.seq !== job.p.seq || state.view !== 'grid') continue;
+    const e = byName(job.name, job.p);
+    if (!e) continue;
+    thumbRunning++;
+    (async () => {
+      try {
+        const html = await makeThumb(e, await e.handle.getFile());
+        const el = job.p.files.querySelector(`.tile[data-name="${CSS.escape(e.name)}"] .thumb`);
+        if (html && el && job.seq === job.p.seq) {
+          el.innerHTML = html;
+          el.classList.add('has');
+          el.querySelectorAll('img.remote').forEach(remoteFallback);
+        }
+      } catch { /* zostaje ikona */ }
+      thumbRunning--;
+      pumpThumbs();
+    })();
   }
 }
 
@@ -490,7 +531,7 @@ function welcomeHtml(p) {
 function renderRoots() {
   const activeRoot = P().rootId;
   $('#roots').innerHTML = state.roots.map((r) => `<li><div class="nav-item ${r.id === activeRoot ? 'active' : ''}" role="button" tabindex="0" data-root="${r.id}">
-      ${icon('folder', 20)}<span class="label" title="${esc(r.name)}">${esc(r.name)}</span>
+      ${icon('folder', 20, '', rootColor(r.id))}<span class="label" title="${esc(r.name)}">${esc(r.name)}</span>
       ${r.temp ? '' : `<button class="x" data-unroot="${r.id}" title="Usuń z listy (pliki zostaną)" aria-label="Usuń z listy">✕</button>`}
     </div></li>`).join('');
 }
@@ -540,6 +581,7 @@ function openPreview(name, edit = false) {
   renderPreview(edit);
 }
 async function renderPreview(edit = false) {
+  syncPreviewWindow();
   const pv = $('#preview');
   if (!state.preview) return;
   const seq = ++previewSeq;
@@ -570,9 +612,15 @@ async function renderPreview(edit = false) {
   else if (e.kind === 'video') media = `<div class="pv-media"><video src="${url}" controls></video></div>`;
   else if (e.kind === 'audio') media = `<div class="pv-media"><audio src="${url}" controls></audio></div>`;
   else if (e.kind === 'pdf') media = `<div class="pv-media"><iframe src="${url}" title="Podgląd PDF"></iframe></div>`;
-  else if (KIND[e.kind].g) {
-    const gurl = await readShortcut(file);
-    body = gurl ? `<p class="hint">Skrót do pliku na Dysku Google.</p>` : `<p class="hint">Nie znaleziono adresu w skrócie.</p>`;
+  else if (isGoogle(e.kind)) {
+    const g = await googleInfo(file, e.name, e.kind);
+    if (seq !== previewSeq) return;
+    if (g.previewUrl) media = `<div class="pv-media"><iframe src="${esc(g.previewUrl)}" title="Podgląd pliku Google"></iframe></div>`;
+    body = `<p class="hint">${g.found ? 'Plik na Dysku Google. Jeśli podgląd jest pusty, zaloguj się w Chrome na konto, do którego należy plik.' : 'Nie udało się odczytać adresu – „Otwórz w Google” wyszuka plik na Dysku.'}</p>`;
+  } else if (isOffice(e.name)) {
+    const c = await officeContent(file, extOf(e.name));
+    if (seq !== previewSeq) return;
+    body = officeHtml(c) || '';
   } else if (isText(e) && file.size < 2e6) {
     const text = await file.text();
     if (seq !== previewSeq) return;
@@ -583,19 +631,15 @@ async function renderPreview(edit = false) {
   const target = Google.targetFor(e);
   pv.innerHTML = `${media}<h3>${esc(e.name)}</h3>
     <dl><dt>Typ</dt><dd>${KIND[e.kind].t}${extOf(e.name) ? ` <span class="hint">(.${esc(extOf(e.name))})</span>` : ''}</dd>
-      <dt>Rozmiar</dt><dd>${fmtSize(file.size)}</dd><dt>Zmieniono</dt><dd>${new Date(file.lastModified).toLocaleString('pl-PL')}</dd></dl>
+      ${isGoogle(e.kind) ? '' : `<dt>Rozmiar</dt><dd>${fmtSize(file.size)}</dd>`}<dt>Zmieniono</dt><dd>${new Date(file.lastModified).toLocaleString('pl-PL')}</dd></dl>
     <div class="pv-actions">
-      ${KIND[e.kind].g ? '<button class="btn primary" data-pv="gopen">Otwórz w Google</button>' : '<button class="btn primary" data-pv="tab">Otwórz w nowej karcie</button>'}
+      <button class="btn" data-pv="window" title="Spacja">Podgląd w oknie</button>
+      ${isGoogle(e.kind) ? '<button class="btn primary" data-pv="gopen">Otwórz w Google</button>' : '<button class="btn primary" data-pv="tab">Otwórz w nowej karcie</button>'}
       ${isText(e) && !edit && file.size < 2e6 ? '<button class="btn" data-pv="edit">Edytuj</button>' : ''}
       <button class="btn" data-pv="download">Pobierz</button>
       ${target ? `<button class="btn" data-pv="convert">Otwórz jako ${esc(Google.types[target].short)}</button>` : ''}
     </div>${body}`;
   if (edit) $('#pvEdit')?.focus();
-}
-
-async function readShortcut(file) {
-  const m = (await file.text()).match(/data-gurl="([^"]+)"/);
-  return m && /^https:\/\/(docs|drive)\.google\.com\//.test(m[1]) ? m[1].replace(/&amp;/g, '&') : null;
 }
 
 async function savePreviewEdit() {
@@ -618,12 +662,64 @@ async function openEntry(e, p = P()) {
     p.focus = null;
     return loadDir(p, []);
   }
-  if (KIND[e.kind].g) {
-    const url = await readShortcut(await e.handle.getFile());
-    if (url) return void window.open(url, '_blank', 'noopener');
+  if (isGoogle(e.kind)) {
+    let file = null;
+    try { file = await e.handle.getFile(); } catch { /* plik z Dysku może być niedostępny offline */ }
+    const g = await googleInfo(file, e.name, e.kind);
+    window.open(g.url, '_blank', 'noopener');
+    if (!g.found) toast('Nie znaleziono adresu pliku – wyszukuję go na Dysku Google');
+    return;
   }
   openPreview(e.name);
 }
+
+/* ---------- osobne okno podglądu (Spacja) ---------- */
+const QV = { win: null, name: null, last: null };
+const qvOpen = () => QV.win && !QV.win.closed;
+
+function togglePreviewWindow(forceOpen = false) {
+  const p = P();
+  const e = p.focus && byName(p.focus, p);
+  if (!e) return toast('Zaznacz plik, aby zobaczyć podgląd');
+  if (qvOpen() && QV.name === e.name && !forceOpen) { QV.win.close(); QV.win = null; return; }
+  if (!qvOpen()) {
+    QV.win = window.open('preview.html', 'pliki-podglad', 'popup,width=1000,height=760');
+    if (!QV.win) return toast('Przeglądarka zablokowała okno podglądu – zezwól na wyskakujące okna dla tej strony');
+  }
+  QV.win.focus();
+  sendPreview();
+}
+
+function syncPreviewWindow() { if (qvOpen()) sendPreview(); }
+
+let qvSeq = 0;
+async function sendPreview() {
+  const my = ++qvSeq;
+  const p = P();
+  const e = p.focus && byName(p.focus, p);
+  if (!e || !qvOpen()) return;
+  const list = visible(p);
+  const msg = { type: 'show', name: e.name, kind: e.kind, isDir: e.isDir, size: e.size, mtime: e.mtime, color: colorOf(p, e),
+    index: list.findIndex((x) => x.name === e.name), total: list.length };
+  if (e.isDir) {
+    let n = 0;
+    try { for await (const _ of e.handle.keys()) n++; } catch { /* */ }
+    msg.count = n;
+  } else {
+    try { msg.file = await e.handle.getFile(); } catch { msg.file = null; }
+    if (isGoogle(e.kind)) msg.g = await googleInfo(msg.file, e.name, e.kind);
+  }
+  if (my !== qvSeq || !qvOpen()) return;
+  QV.name = e.name;
+  QV.last = msg;
+  QV.win.postMessage(msg, location.origin);
+}
+
+addEventListener('message', (ev) => {
+  if (ev.origin !== location.origin || !qvOpen() || ev.source !== QV.win) return;
+  if (ev.data?.type === 'ready' && QV.last) QV.win.postMessage(QV.last, location.origin);
+  if (ev.data?.type === 'nav') moveSel(ev.data.step, false);
+});
 
 async function openInTab(e) {
   const url = URL.createObjectURL(await e.handle.getFile());
@@ -952,7 +1048,8 @@ function contextItems() {
   const target = one && Google.targetFor(one);
   return [
     { label: 'Otwórz', run: () => openEntry(one), disabled: !one, kbd: 'Enter' },
-    ...(one && !one.isDir && !KIND[one.kind].g ? [{ label: 'Otwórz w nowej karcie', run: () => openInTab(one) }] : []),
+    { label: 'Podgląd w oknie', run: () => togglePreviewWindow(true), disabled: !one, kbd: 'Spacja' },
+    ...(one && !one.isDir && !isGoogle(one.kind) ? [{ label: 'Otwórz w nowej karcie', run: () => openInTab(one) }] : []),
     ...(one?.isDir && state.dual ? [{ label: 'Otwórz w drugim panelu', run: () => openInOther(one) }] : []),
     ...(target ? [{ label: 'Otwórz jako ' + Google.types[target].short, icon: icon(target === 'document' ? 'gdoc' : target === 'spreadsheet' ? 'gsheet' : 'gslide', 20), run: () => Google.convert(one) }] : []),
     '-',
@@ -964,6 +1061,7 @@ function contextItems() {
       { label: 'Przenieś do drugiego panelu', run: actions.moveTo, disabled: !dualOk, kbd: 'F6' },
     ] : []),
     { label: 'Zmień nazwę', run: actions.rename, disabled: !one, kbd: 'F2' },
+    ...(sel.some((e) => e.isDir) ? [{ label: 'Kolor folderu…', icon: icon('folder', 20, '', colorOf(P(), sel.find((e) => e.isDir))), run: actions.color }] : []),
     { label: 'Pobierz', run: actions.download, disabled: !sel.some((e) => !e.isDir) },
     '-',
     { label: 'Usuń', run: actions.delete, kbd: 'Delete' },
@@ -1141,6 +1239,13 @@ function bindPane(p) {
     p.stack = p.stack.slice(0, i + 1);
     loadDir(p, [from]);
   };
+  p.crumbs.addEventListener('contextmenu', (ev) => {
+    const b = ev.target.closest('[data-crumb="0"]');
+    if (!b || !p.rootId) return;
+    ev.preventDefault();
+    setActive(p.i);
+    rootMenu(p.rootId, ev.clientX, ev.clientY);
+  });
   p.search.addEventListener('input', () => { p.filter = p.search.value; renderPane(p); updateUi(); });
 }
 
@@ -1181,6 +1286,7 @@ function bind() {
       download: () => { p.sel = new Set([e.name]); refreshSel(p); actions.download(); },
       convert: () => Google.convert(e),
       gopen: () => openEntry(e),
+      window: () => togglePreviewWindow(true),
     })[b.dataset.pv]?.();
   });
 
@@ -1192,6 +1298,18 @@ function bind() {
     const g = ev.target.closest('[data-gnew]');
     if (g) return Google.create(g.dataset.gnew);
   });
+  $('#sidebar').addEventListener('contextmenu', (ev) => {
+    const r = ev.target.closest('[data-root]');
+    if (!r) return;
+    ev.preventDefault();
+    rootMenu(r.dataset.root, ev.clientX, ev.clientY);
+  });
+  $('#themeBtn').onclick = () => {
+    const order = ['auto', 'light', 'dark'];
+    localStorage.setItem('theme', order[(order.indexOf(themePref()) + 1) % order.length]);
+    applyTheme();
+    renderThemeBtn();
+  };
   $('#sidebar').addEventListener('keydown', (ev) => {
     const r = ev.target.closest('[data-root]');
     if (r && (ev.key === 'Enter' || ev.key === ' ')) { ev.preventDefault(); openRoot(r.dataset.root); }
@@ -1271,13 +1389,13 @@ function onKey(ev) {
   if (k === 'F2' || (ctrl && k === 'Enter')) { ev.preventDefault(); return actions.rename(); }
   if ((ev.altKey && k === 'ArrowUp') || (k === 'Backspace' && !ev.altKey)) { ev.preventDefault(); return actions.up(); }
   if (k === 'Enter') { const [e] = selected(); if (e) { ev.preventDefault(); openEntry(e); } return; }
-  if (k === ' ') { ev.preventDefault(); const [e] = selected(); if (e) openPreview(e.name); return; }
+  if (k === ' ') { ev.preventDefault(); togglePreviewWindow(); return; }
   if (k === 'Escape') { p.sel.clear(); p.focus = null; refreshSel(p); renderPreview(); return; }
   if (k === 'ArrowDown' || k === 'ArrowUp' || k === 'ArrowRight' || k === 'ArrowLeft') {
     ev.preventDefault();
     let step = k === 'ArrowDown' || k === 'ArrowRight' ? 1 : -1;
     if (state.view === 'grid' && (k === 'ArrowDown' || k === 'ArrowUp')) {
-      const wrap = p.files.querySelector('.grid-wrap');
+      const wrap = (p.focus && p.files.querySelector(`[data-name="${CSS.escape(p.focus)}"]`)?.parentElement) || p.files.querySelector('.grid-wrap');
       const cols = wrap ? getComputedStyle(wrap).gridTemplateColumns.split(' ').length : 1;
       step *= cols;
     } else if (state.view === 'list' && (k === 'ArrowLeft' || k === 'ArrowRight')) return;
@@ -1324,6 +1442,7 @@ async function tryOpen(id, p) {
 }
 
 async function init() {
+  initTheme();
   bind();
   await loadRoots();
   if (state.dual) state.preview = false;
@@ -1337,7 +1456,18 @@ async function init() {
     if (second) await tryOpen(second, panes[1]);
   }
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-    navigator.serviceWorker.register('sw.js').catch(() => {});
+    navigator.serviceWorker.register('sw.js').then((reg) => {
+      // Nowa wersja aplikacji: zaproponuj odświeżenie
+      reg.addEventListener('updatefound', () => {
+        const nw = reg.installing;
+        nw?.addEventListener('statechange', () => {
+          if (nw.state === 'activated' && navigator.serviceWorker.controller) {
+            toast('Dostępna jest nowa wersja aplikacji', { label: 'Odśwież', run: () => location.reload() });
+          }
+        });
+      });
+      reg.update().catch(() => {});
+    }).catch(() => {});
   }
 }
 init();

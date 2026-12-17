@@ -4,7 +4,11 @@ Aplikacja w czystym HTML/CSS/JS (bez kompilacji). Działa w Chrome na ChromeOS, 
 
 ## Funkcje
 - Przeglądanie folderów z dysku (File System Access API) – „Miejsca” są zapamiętywane
-- Widok listy i siatki (miniatury zdjęć), sortowanie, wyszukiwanie w folderze
+- Widok listy i siatki w stylu Dysku Google – miniatury z zawartością: zdjęcia, pierwsza klatka wideo, pierwsza strona PDF, dokumenty Word/Excel/PowerPoint, pliki tekstowe, Dokumenty Google
+- Ikony typów plików jak na Dysku Google, **kolory folderów** (prawy przycisk → Kolor folderu)
+- Własne nazwy i kolory miejsc w panelu bocznym (prawy przycisk → Zmień nazwę / Kolor), np. „Dysk”
+- Motyw: automatyczny (jak w systemie), jasny lub ciemny
+- **Okno podglądu pod Spacją** (strzałki – następny/poprzedni plik)
 - **Widok dwupanelowy** (Ctrl+D): dwa niezależne foldery obok siebie, kopiowanie (F5) i przenoszenie (F6) między panelami, przeciąganie z panelu do panelu
 - Podgląd: obrazy, PDF, wideo, audio, tekst/kod – z edycją i zapisem plików tekstowych
 - Nowy folder, nowy plik, kopiuj/wytnij/wklej, zmiana nazwy, usuwanie, pobieranie
@@ -13,6 +17,7 @@ Aplikacja w czystym HTML/CSS/JS (bez kompilacji). Działa w Chrome na ChromeOS, 
 - Działa offline (service worker), instaluje się jako aplikacja
 
 ### Google
+- Pliki Google z Dysku na Chromebooku (.gdoc, .gsheet, .gslides…) otwierają się dwuklikiem i mają podgląd (gdy Chrome jest zalogowany na to konto Google).
 - **Tryb szybki** (bez konfiguracji): „Nowy dokument / arkusz / prezentacja / formularz” otwiera nowy plik na zalogowanym koncie Google.
 - **Po połączeniu z Google** (własny identyfikator klienta OAuth, zakres `drive.file`):
   - nadawanie nazwy nowemu plikowi i wybór folderu na Dysku,
@@ -24,7 +29,7 @@ Aplikacja w czystym HTML/CSS/JS (bez kompilacji). Działa w Chrome na ChromeOS, 
 | Klawisz | Działanie |
 |---|---|
 | Enter / dwuklik | Otwórz |
-| Spacja | Podgląd |
+| Spacja | Podgląd w osobnym oknie (← → kolejne pliki, Spacja/Esc zamyka) |
 | Ctrl+C / Ctrl+X / Ctrl+V | Kopiuj / wytnij / wklej |
 | F2 lub Ctrl+Enter | Zmień nazwę |
 | Delete lub Alt+Backspace | Usuń |
@@ -49,3 +54,6 @@ Lokalnie: `python3 -m http.server 8000` i `http://localhost:8000` (`?demo` dodaj
 - Chrome nie pozwala wybrać niektórych folderów systemowych (np. całego katalogu domowego) – wybierz podfolder.
 - Po ponownym uruchomieniu Chrome może poprosić o ponowne zezwolenie na dostęp do folderu (kliknij go na liście „Miejsca”).
 - Pliki usuwane są trwale (API przeglądarki nie daje dostępu do kosza systemu).
+
+## Biblioteki
+- [pdf.js](https://github.com/mozilla/pdf.js) (Apache-2.0) – miniatury PDF, w folderze `vendor/pdfjs`.

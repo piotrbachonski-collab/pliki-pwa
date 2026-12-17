@@ -5,11 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pliki – menedżer plików</title>
   <meta name="description" content="Menedżer plików dla Chromebooka z tworzeniem Dokumentów Google">
-  <meta name="theme-color" content="#1a73e8">
+  <meta name="theme-color" content="#f1f4f9">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
   <link rel="stylesheet" href="style.css">
+  <script>(()=>{const t=localStorage.getItem('theme')||'auto';document.documentElement.dataset.theme=(t==='dark'||(t==='auto'&&matchMedia('(prefers-color-scheme: dark)').matches))?'dark':'light'})()</script>
 </head>
 <body>
   <div class="app" id="app">
@@ -41,6 +42,11 @@
         <svg viewBox="0 0 24 24" width="20" height="20"><path d="M19.4 13a7.5 7.5 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.3 7.3 0 0 0-1.7-1L15 3h-4l-.4 2.9a7.3 7.3 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.5 7.5 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1c.5.4 1.1.7 1.7 1L11 21h4l.4-2.9c.6-.3 1.2-.6 1.7-1l2.5 1 2-3.5-2.2-1.6zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z" transform="translate(-1 0)"/></svg>
         Połączenie z Google
         <span class="pill" id="gState">wyłączone</span>
+      </button>
+      <button class="nav-item" id="themeBtn" title="Motyw: automatyczny (jak w systemie), jasny lub ciemny">
+        <svg viewBox="0 0 24 24" width="20" height="20"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zm0 16V5a7 7 0 0 1 0 14z"/></svg>
+        Motyw
+        <span class="pill" id="themeState"></span>
       </button>
     </aside>
 

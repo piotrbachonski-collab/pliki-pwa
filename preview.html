@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Podgląd – Pliki</title>
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script>(()=>{const t=localStorage.getItem('theme')||'auto';document.documentElement.dataset.theme=(t==='dark'||(t==='auto'&&matchMedia('(prefers-color-scheme: dark)').matches))?'dark':'light'})()</script>
+</head>
+<body class="qv">
+  <header class="qv-head">
+    <span id="qvIcon"></span>
+    <div class="qv-title"><b id="qvName">Podgląd</b><small id="qvMeta"></small></div>
+    <span id="qvPos" class="qv-pos"></span>
+    <button class="icon-btn" id="qvPrev" title="Poprzedni (←)" aria-label="Poprzedni"><svg viewBox="0 0 24 24"><path d="M15.4 7.4L14 6l-6 6 6 6 1.4-1.4L10.8 12z"/></svg></button>
+    <button class="icon-btn" id="qvNext" title="Następny (→)" aria-label="Następny"><svg viewBox="0 0 24 24"><path d="M8.6 16.6L10 18l6-6-6-6-1.4 1.4 4.6 4.6z"/></svg></button>
+    <span id="qvActions" class="qv-actions"></span>
+    <button class="icon-btn" id="qvClose" title="Zamknij (Spacja, Esc)" aria-label="Zamknij"><svg viewBox="0 0 24 24"><path d="M19 6.4L17.6 5 12 10.6 6.4 5 5 6.4 10.6 12 5 17.6 6.4 19 12 13.4 17.6 19 19 17.6 13.4 12z"/></svg></button>
+  </header>
+  <main class="qv-body" id="qvBody"><div class="empty">Wczytywanie…</div></main>
+  <footer class="qv-foot">← → poprzedni / następny plik · Spacja lub Esc – zamknij</footer>
+  <script src="preview.js" type="module"></script>
+</body>
+</html>
