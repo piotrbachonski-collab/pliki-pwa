@@ -30,8 +30,13 @@ async function show(d) {
     html = `<div class="qv-center">${icon('folder', 120, '', d.color)}<p>Folder · ${d.count ?? 0} elem.</p></div>`;
   } else if (isGoogle(d.kind)) {
     const g = d.g || {};
-    actions.push(`<a class="btn primary" href="${esc(g.url)}" target="_blank" rel="noopener">${g.found ? 'Otwórz w Google' : 'Szukaj na Dysku'}</a>`);
-    html = g.previewUrl
+    if (g.found) actions.push(`<a class="btn primary" href="${esc(g.url)}" target="_blank" rel="noopener">Otwórz w Google</a>`);
+    if (d.gpdf) {
+      url = URL.createObjectURL(d.gpdf);
+      html = `<iframe class="qv-frame" src="${url}" title="Podgląd"></iframe>`;
+    } else if (d.ghint && !g.previewUrl) {
+      html = `<div class="qv-center">${icon(d.kind, 120)}<p>${esc(d.ghint)}</p><p>Użyj przycisku w panelu podglądu głównego okna.</p></div>`;
+    } else html = g.previewUrl
       ? `<iframe class="qv-frame" src="${esc(g.previewUrl)}" title="Podgląd pliku Google" allow="fullscreen"></iframe>
          <p class="qv-note">Nie widzisz podglądu? Zaloguj się w Chrome na konto Google, do którego należy plik, albo kliknij „Otwórz w Google”.</p>`
       : `<div class="qv-center">${icon(d.kind, 120)}<p>${g.found ? 'Ten plik Google otworzysz w przeglądarce.' : 'Nie udało się odczytać adresu pliku – wyszukaj go na Dysku.'}</p></div>`;

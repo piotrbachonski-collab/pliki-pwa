@@ -1,9 +1,9 @@
 // Pliki – menedżer plików PWA dla Chromebooka
 // Dostęp do plików: File System Access API. Google: Drive API v3 (zakres drive.file).
 
-import { $, esc, KIND, extOf, kindOf, isText, isOffice, isGoogle, icon, fmtSize, fmtDate, FOLDER_COLORS, THEMES, themePref, applyTheme, initTheme, googleInfo } from './common.js';
+import { $, esc, KIND, extOf, kindOf, isText, isOffice, isGoogle, icon, fmtSize, fmtDate, FOLDER_COLORS, THEMES, themePref, applyTheme, initTheme, googleInfo, googleUrls, GMIME } from './common.js';
 import { officeContent } from './office.js';
-import { makeThumb, cachedThumb, officeHtml } from './thumbs.js';
+import { makeThumb, cachedThumb, officeHtml, setGoogleResolver } from './thumbs.js';
 const DEMO = new URLSearchParams(location.search).has('demo');
 
 /* ============================================================
@@ -602,6 +602,7 @@ async function renderPreview(edit = false) {
       <div class="pv-actions"><button class="btn primary" data-pv="open">Otwórz</button></div>`;
     return;
   }
+  if (isGoogle(e.kind)) return renderGooglePreview(e, seq);
   let file;
   try { file = await e.handle.getFile(); } catch (err) { pv.innerHTML = `<p class="hint">Nie można odczytać pliku: ${esc(err.message)}</p>`; return; }
   if (seq !== previewSeq) return;
@@ -642,6 +643,47 @@ async function renderPreview(edit = false) {
   if (edit) $('#pvEdit')?.focus();
 }
 
+async function googlePreviewData(e) {
+  let g, error = null;
+  try { g = await resolveGoogle(e, false); } catch (err) { error = err.message; g = { found: false, diag: {} }; }
+  let pdf = null;
+  if (g.id && Google.canRead() && ['gdoc', 'gsheet', 'gslide', 'gdraw'].includes(e.kind)) {
+    try { pdf = await Google.exportPdf(g.id); } catch (err) { error = err.message; }
+  }
+  const needAuth = Google.connected && !Google.canRead();
+  return { g, pdf, error, needAuth, connected: Google.connected };
+}
+
+function googleHint(d) {
+  if (d.pdf) return '';
+  if (d.needAuth) return 'Aby zobaczyć podgląd i otwierać pliki z Dysku, zezwól aplikacji na odczyt Dysku.';
+  if (!d.connected) return 'Połącz aplikację z Google, aby zobaczyć podgląd plików z Dysku.';
+  if (d.g.notOnDrive) return `Nie znaleziono „${esc(d.g.base)}” na Twoim Dysku Google.`;
+  if (d.error) return esc(d.error);
+  return 'Jeśli podgląd jest pusty, zaloguj się w Chrome na konto, do którego należy plik.';
+}
+
+async function renderGooglePreview(e, seq) {
+  const pv = $('#preview');
+  pv.innerHTML = `<div class="pv-media">${icon(e.kind, 72, 'big')}</div><h3>${esc(e.name)}</h3><p class="hint">Wczytywanie…</p>`;
+  const d = await googlePreviewData(e);
+  if (seq !== previewSeq) return;
+  let media = `<div class="pv-media">${icon(e.kind, 72, 'big')}</div>`;
+  if (d.pdf) { previewUrl = URL.createObjectURL(d.pdf); media = `<div class="pv-media"><iframe src="${previewUrl}" title="Podgląd"></iframe></div>`; }
+  else if (d.g.previewUrl) media = `<div class="pv-media"><iframe src="${esc(d.g.previewUrl)}" title="Podgląd pliku Google"></iframe></div>`;
+  const hint = googleHint(d);
+  pv.innerHTML = `${media}<h3>${esc(e.name)}</h3>
+    <dl><dt>Typ</dt><dd>${KIND[e.kind].t}</dd><dt>Zmieniono</dt><dd>${e.mtime ? new Date(e.mtime).toLocaleString('pl-PL') : '—'}</dd></dl>
+    <div class="pv-actions">
+      ${d.needAuth ? '<button class="btn primary" data-pv="gauth">Zezwól na odczyt Dysku</button>' : ''}
+      ${!d.connected ? '<button class="btn primary" data-pv="gsettings">Połącz z Google</button>' : ''}
+      <button class="btn ${d.needAuth || !d.connected ? '' : 'primary'}" data-pv="gopen">Otwórz w Google</button>
+      <button class="btn" data-pv="window" title="Spacja">Podgląd w oknie</button>
+    </div>
+    ${hint ? `<p class="hint">${hint}</p>` : ''}
+    ${!d.g.found && !d.pdf ? `<details class="hint"><summary>Szczegóły techniczne</summary>Rozmiar pliku: ${d.g.diag?.size ?? '?'} B${d.g.diag?.readError ? `<br>Błąd odczytu: ${esc(d.g.diag.readError)}` : ''}<br>Początek treści: <code>${esc(d.g.diag?.sample || '(pusty)')}</code></details>` : ''}`;
+}
+
 async function savePreviewEdit() {
   const p = P();
   const e = byName(p.focus, p), ta = $('#pvEdit');
@@ -662,14 +704,7 @@ async function openEntry(e, p = P()) {
     p.focus = null;
     return loadDir(p, []);
   }
-  if (isGoogle(e.kind)) {
-    let file = null;
-    try { file = await e.handle.getFile(); } catch { /* plik z Dysku może być niedostępny offline */ }
-    const g = await googleInfo(file, e.name, e.kind);
-    window.open(g.url, '_blank', 'noopener');
-    if (!g.found) toast('Nie znaleziono adresu pliku – wyszukuję go na Dysku Google');
-    return;
-  }
+  if (isGoogle(e.kind)) return openGoogle(e);
   openPreview(e.name);
 }
 
@@ -706,8 +741,12 @@ async function sendPreview() {
     try { for await (const _ of e.handle.keys()) n++; } catch { /* */ }
     msg.count = n;
   } else {
-    try { msg.file = await e.handle.getFile(); } catch { msg.file = null; }
-    if (isGoogle(e.kind)) msg.g = await googleInfo(msg.file, e.name, e.kind);
+    if (isGoogle(e.kind)) {
+      const d = await googlePreviewData(e);
+      msg.g = d.g; msg.gpdf = d.pdf; msg.ghint = googleHint(d).replace(/<[^>]+>/g, '');
+    } else {
+      try { msg.file = await e.handle.getFile(); } catch { msg.file = null; }
+    }
   }
   if (my !== qvSeq || !qvOpen()) return;
   QV.name = e.name;
@@ -720,6 +759,50 @@ addEventListener('message', (ev) => {
   if (ev.data?.type === 'ready' && QV.last) QV.win.postMessage(QV.last, location.origin);
   if (ev.data?.type === 'nav') moveSel(ev.data.step, false);
 });
+
+/* ---------- pliki Google: identyfikator z pliku lub z Dysku ---------- */
+const googleResolved = new Map();
+async function resolveGoogle(e, interactive = false) {
+  const key = e.name + '|' + e.mtime;
+  if (googleResolved.has(key)) return googleResolved.get(key);
+  let file = null, readError = null;
+  try { file = await e.handle.getFile(); } catch (err) { readError = err.message; }
+  let g = await googleInfo(file, e.name, e.kind);
+  if (readError) g.diag.readError = readError;
+  if (!g.id && Google.connected && (interactive || Google.canRead())) {
+    const f = await Google.findByName(g.base, e.kind, e.mtime);
+    if (f) {
+      const u = googleUrls(e.kind, f.id);
+      g = { ...g, id: f.id, url: f.webViewLink || u.url, previewUrl: u.previewUrl, found: true, fromApi: true,
+        thumbUrl: f.thumbnailLink ? f.thumbnailLink.replace(/=s\d+$/, '=s480') : u.thumbUrl };
+    } else g.notOnDrive = true;
+  }
+  if (g.id || g.notOnDrive) googleResolved.set(key, g);
+  return g;
+}
+setGoogleResolver((e) => resolveGoogle(e, false));
+
+async function openGoogle(e) {
+  // Okno otwieramy od razu (w ramach kliknięcia), żeby przeglądarka go nie zablokowała
+  const needLogin = Google.connected && !Google.canRead();
+  let win = needLogin ? null : window.open('about:blank', '_blank');
+  try {
+    let g = await resolveGoogle(e, false);
+    if (!g.id && Google.connected && needLogin) g = await resolveGoogle(e, true);
+    if (!g.found) {
+      win?.close();
+      if (!Google.connected) {
+        toast('Nie udało się odczytać adresu pliku. Połącz aplikację z Google, aby otwierać pliki z Dysku.', { label: 'Połącz', run: openSettings });
+      } else toast(`Nie znaleziono „${g.base}” na Twoim Dysku Google`);
+      return;
+    }
+    if (win && !win.closed) win.location.href = g.url;
+    else if (!window.open(g.url, '_blank')) toast(`Gotowe: „${g.base}”`, { label: 'Otwórz', run: () => window.open(g.url, '_blank') });
+  } catch (err) {
+    win?.close();
+    toast(err.message || String(err));
+  }
+}
 
 async function openInTab(e) {
   const url = URL.createObjectURL(await e.handle.getFile());
@@ -835,7 +918,9 @@ const Google = {
   get clientId() { return localStorage.getItem('gClientId') || ''; },
   get folderId() { return localStorage.getItem('gFolderId') || ''; },
   get connected() { return !!this.clientId; },
-  hasToken() { return this.token && Date.now() < this.exp - 60000; },
+  scopes: '',
+  hasToken(read = false) { return !!this.token && Date.now() < this.exp - 60000 && (!read || this.scopes.includes('drive.readonly')); },
+  canRead() { return this.connected && this.hasToken(true); },
   recent() { try { return JSON.parse(localStorage.getItem('gRecent') || '[]'); } catch { return []; } },
   addRecent(item) { localStorage.setItem('gRecent', JSON.stringify([item, ...this.recent().filter((r) => r.id !== item.id)].slice(0, 8))); renderGoogleSide(); },
   targetFor(e) { return e && !e.isDir ? this.convertMap[extOf(e.name)] || null : null; },
@@ -850,17 +935,24 @@ const Google = {
       document.head.append(s);
     }));
   },
-  async getToken() {
-    if (this.hasToken()) return this.token;
+  // read=true: dodatkowo odczyt plików na Dysku (otwieranie i podgląd Twoich Dokumentów Google)
+  async getToken(read = false) {
+    if (this.hasToken(read)) return this.token;
     await this.loadGis();
     return new Promise((res, rej) => {
       const tc = google.accounts.oauth2.initTokenClient({
         client_id: this.clientId,
-        scope: 'https://www.googleapis.com/auth/drive.file',
+        scope: 'https://www.googleapis.com/auth/drive.file' + (read || this.scopes.includes('drive.readonly') ? ' https://www.googleapis.com/auth/drive.readonly' : ''),
+        include_granted_scopes: true,
         callback: (r) => {
           if (r.error) return rej(new Error('Google: ' + (r.error_description || r.error)));
+          if (read && !google.accounts.oauth2.hasGrantedAllScopes(r, 'https://www.googleapis.com/auth/drive.readonly')) {
+            return rej(new Error('Bez zgody na odczyt Dysku nie można otworzyć tego pliku – zaznacz zgodę w oknie logowania'));
+          }
           this.token = r.access_token;
+          this.scopes = r.scope || '';
           this.exp = Date.now() + r.expires_in * 1000;
+          googleResolved.clear();
           res(this.token);
         },
         error_callback: (err) => rej(new Error(err.type === 'popup_closed' ? 'Logowanie zostało przerwane' : 'Logowanie Google nie powiodło się (' + (err.type || err.message) + ')')),
@@ -868,8 +960,8 @@ const Google = {
       tc.requestAccessToken();
     });
   },
-  async api(url, opts = {}) {
-    const token = await this.getToken();
+  async api(url, opts = {}, read = false, raw = false) {
+    const token = await this.getToken(read);
     const r = await fetch(url, { ...opts, headers: { ...(opts.headers || {}), Authorization: 'Bearer ' + token } });
     if (r.status === 401) { this.token = null; throw new Error('Sesja Google wygasła – spróbuj ponownie'); }
     if (!r.ok) {
@@ -877,7 +969,7 @@ const Google = {
       try { msg = (await r.json()).error.message; } catch { /* */ }
       throw new Error('Dysk Google: ' + msg);
     }
-    return r.json();
+    return raw ? r : r.json();
   },
   // Otwórz kartę: jeśli przeglądarka zablokuje okno, pokaż przycisk
   show(url, name, win) {
@@ -950,6 +1042,27 @@ const Google = {
     });
   },
 
+  // Znajdź plik Google na Dysku po nazwie (gdy plik lokalny nie zawiera identyfikatora)
+  async findByName(base, kind, mtime) {
+    const q = `name = '${base.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}' and trashed = false` + (GMIME[kind] ? ` and mimeType = '${GMIME[kind]}'` : '');
+    const res = await this.api('https://www.googleapis.com/drive/v3/files?pageSize=20&supportsAllDrives=true&includeItemsFromAllDrives=true&corpora=allDrives' +
+      '&fields=files(id,name,mimeType,webViewLink,thumbnailLink,modifiedTime)&q=' + encodeURIComponent(q), {}, true);
+    const files = res.files || [];
+    if (!files.length) return null;
+    // Kilka plików o tej samej nazwie: wybierz ten o najbliższej dacie modyfikacji
+    if (mtime) files.sort((a, b) => Math.abs(Date.parse(a.modifiedTime) - mtime) - Math.abs(Date.parse(b.modifiedTime) - mtime));
+    return files[0];
+  },
+  pdfCache: new Map(),
+  async exportPdf(id) {
+    if (this.pdfCache.has(id)) return this.pdfCache.get(id);
+    const r = await this.api(`https://www.googleapis.com/drive/v3/files/${id}/export?mimeType=application/pdf`, {}, true, true);
+    const blob = await r.blob();
+    this.pdfCache.set(id, blob);
+    if (this.pdfCache.size > 15) this.pdfCache.delete(this.pdfCache.keys().next().value);
+    return blob;
+  },
+
   async saveShortcut(dir, name, url, suffix) {
     const safe = name.replace(/[\\/:*?"<>|]/g, '_');
     const fname = uniqueName(await namesIn(dir), safe + suffix);
@@ -962,7 +1075,7 @@ const Google = {
 
   disconnect() {
     if (this.token && window.google?.accounts?.oauth2) google.accounts.oauth2.revoke(this.token, () => {});
-    this.token = null; this.exp = 0;
+    this.token = null; this.exp = 0; this.scopes = '';
   },
 };
 
@@ -1287,6 +1400,11 @@ function bind() {
       convert: () => Google.convert(e),
       gopen: () => openEntry(e),
       window: () => togglePreviewWindow(true),
+      gsettings: openSettings,
+      gauth: async () => {
+        try { await Google.getToken(true); googleResolved.clear(); renderPreview(); shown().forEach(renderPane); syncPreviewWindow(); }
+        catch (err) { toast(err.message); }
+      },
     })[b.dataset.pv]?.();
   });
 

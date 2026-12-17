@@ -5,6 +5,9 @@ import { officeContent } from './office.js';
 const W = 320, H = 240;
 const cache = new Map(); // klucz: nazwa|rozmiar|data → html
 
+let googleResolver = null;
+export const setGoogleResolver = (fn) => { googleResolver = fn; };
+
 const keyOf = (e) => `${e.name}|${e.size}|${e.mtime}`;
 export const cachedThumb = (e) => cache.get(keyOf(e));
 
@@ -110,9 +113,10 @@ export async function makeThumb(e, file) {
       const text = await file.slice(0, 2500).text();
       html = `<div class="paper text"><pre>${esc(text)}</pre></div>`;
     } else if (isGoogle(e.kind)) {
-      const g = await googleInfo(file, e.name, e.kind);
+      const g = googleResolver ? await googleResolver(e) : await googleInfo(file, e.name, e.kind);
       // Miniatura z Dysku Google – ładuje się, gdy jesteś zalogowany w Chrome na to samo konto
       if (g.thumbUrl) html = `<img class="remote page" src="${esc(g.thumbUrl)}" alt="" referrerpolicy="no-referrer">`;
+      else return null; // nie zapamiętuj – może pojawić się po zalogowaniu
     }
   } catch (err) { console.warn('Miniatura:', e.name, err); }
   return remember(e, html);

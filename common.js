@@ -132,31 +132,46 @@ export function initTheme(onChange) {
 /* ---------- pliki Google ---------- */
 const GPATH = { gdoc: 'document', gsheet: 'spreadsheets', gslide: 'presentation', gform: 'forms', gdraw: 'drawings' };
 const ID_RE = /^[-\w]{10,}$/;
+export const GMIME = {
+  gdoc: 'application/vnd.google-apps.document', gsheet: 'application/vnd.google-apps.spreadsheet',
+  gslide: 'application/vnd.google-apps.presentation', gform: 'application/vnd.google-apps.form', gdraw: 'application/vnd.google-apps.drawing',
+};
+export const googleBase = (name) => name.replace(/\.g(doc|sheet|slides|form)\.html$/i, '').replace(/\.g[a-z]+$/i, '');
+
+// Adresy dokumentu Google na podstawie identyfikatora
+export function googleUrls(kind, id) {
+  return {
+    url: GPATH[kind] ? `https://docs.google.com/${GPATH[kind]}/d/${id}/edit` : `https://drive.google.com/open?id=${id}`,
+    previewUrl: ['gdoc', 'gsheet', 'gslide'].includes(kind) ? `https://docs.google.com/${GPATH[kind]}/d/${id}/preview` : `https://drive.google.com/file/d/${id}/preview`,
+    thumbUrl: `https://drive.google.com/thumbnail?id=${id}&sz=w480`,
+  };
+}
 
 // Odczytuje adres i identyfikator pliku Google ze skrótu .gdoc.html albo z pliku .gdoc z Dysku na Chromebooku.
+// Przeszukuje całą treść (JSON, adres URL, identyfikator), bo format zależy od wersji systemu.
 export async function googleInfo(file, name, kind) {
-  let text = '';
-  try { if (file && file.size < 1e6) text = await file.text(); } catch { /* plik niedostępny */ }
+  let text = '', readError = null;
+  try { if (file && file.size < 1e6) text = await file.text(); } catch (e) { readError = e.message || String(e); }
   let url = null, id = null;
   const m = text.match(/data-gurl="([^"]+)"/);
   if (m) url = m[1].replace(/&amp;/g, '&');
   else {
     try {
       const j = JSON.parse(text);
-      url = j.url || j.alternateLink || null;
-      id = j.doc_id || j.id || (j.resource_id ? String(j.resource_id).split(':').pop() : null);
+      url = j.url || j.alternateLink || j.webViewLink || null;
+      id = j.doc_id || j.id || j.file_id || (j.resource_id ? String(j.resource_id).split(':').pop() : null);
     } catch { /* nie JSON */ }
   }
+  if (!url) url = (text.match(/https:\/\/(?:docs|drive)\.google\.com\/[^\s"'<>\\]+/) || [])[0] || null;
   if (url && !/^https:\/\/([a-z0-9-]+\.)*google\.com\//i.test(url)) url = null;
   if (!id && url) id = (url.match(/\/d\/([-\w]{10,})/) || url.match(/[?&]id=([-\w]{10,})/) || [])[1] || null;
+  if (!id) id = (text.match(/"(?:doc_id|resource_id|id)"\s*:\s*"(?:[a-z]+:)?([-\w]{20,})"/) || [])[1] || null;
   if (id && !ID_RE.test(id)) id = null;
-  if (!url && id) url = GPATH[kind] ? `https://docs.google.com/${GPATH[kind]}/d/${id}/edit` : `https://drive.google.com/open?id=${id}`;
-  const base = name.replace(/\.g(doc|sheet|slides|form)\.html$/i, '').replace(/\.g[a-z]+$/i, '');
+  const base = googleBase(name);
+  const u = id ? googleUrls(kind, id) : null;
+  if (!url && u) url = u.url;
   const found = !!url;
   if (!url) url = 'https://drive.google.com/drive/search?q=' + encodeURIComponent(base);
-  const previewUrl = id
-    ? (['gdoc', 'gsheet', 'gslide'].includes(kind) ? `https://docs.google.com/${GPATH[kind]}/d/${id}/preview` : `https://drive.google.com/file/d/${id}/preview`)
-    : null;
-  const thumbUrl = id ? `https://drive.google.com/thumbnail?id=${id}&sz=w480` : null;
-  return { id, url, previewUrl, thumbUrl, found, base };
+  return { id, url, previewUrl: u?.previewUrl || null, thumbUrl: u?.thumbUrl || null, found, base,
+    diag: { size: file ? file.size : null, readError, sample: text.slice(0, 160) } };
 }
