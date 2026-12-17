@@ -1835,9 +1835,9 @@ function bindPane(p) {
     state.drag = { pane: p, names: [...p.sel] };
     ev.dataTransfer.effectAllowed = 'copyMove';
     ev.dataTransfer.setData('text/plain', state.drag.names.join('\n'));
-    // Prawdziwe pliki w przeciąganiu – można je upuścić w innej stronie (OneDrive, Gmail, WhatsApp Web…)
+    // Chrome nie przekazuje innym stronom plików z dostępu do folderów (tylko pliki systemowe),
+    // ale pojedynczy plik można upuścić tam, gdzie obsługiwane jest pobieranie przez przeciągnięcie
     const fls = state.drag.names.map((n) => byName(n, p)).filter((e) => e && !e.isDir && e.file);
-    for (const e of fls) { try { ev.dataTransfer.items.add(e.file); } catch { /* */ } }
     if (fls.length === 1) {
       const f = fls[0].file, url = URL.createObjectURL(f);
       ev.dataTransfer.setData('DownloadURL', `${f.type || 'application/octet-stream'}:${f.name}:${url}`);
