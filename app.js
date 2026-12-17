@@ -1366,7 +1366,14 @@ const Google = {
   get folderId() { return localStorage.getItem('gFolderId') || ''; },
   get connected() { return !!this.clientId; },
   scopes: '',
-  hasToken(read = false) { return !!this.token && Date.now() < this.exp - 60000 && (!read || this.scopes.includes('drive.readonly')); },
+  // Poziomy dostępu: false – pliki utworzone przez aplikację, true – odczyt Dysku, 'full' – zapis w Twoich folderach
+  SC: { file: 'https://www.googleapis.com/auth/drive.file', read: 'https://www.googleapis.com/auth/drive.readonly', full: 'https://www.googleapis.com/auth/drive' },
+  hasScope(sc) { return this.scopes.split(' ').includes(sc); },
+  hasToken(level = false) {
+    if (!this.token || Date.now() >= this.exp - 60000) return false;
+    if (level === 'full') return this.hasScope(this.SC.full);
+    return !level || this.hasScope(this.SC.read) || this.hasScope(this.SC.full);
+  },
   canRead() { return this.connected && this.hasToken(true); },
   recent() { try { return JSON.parse(localStorage.getItem('gRecent') || '[]'); } catch { return []; } },
   addRecent(item) { localStorage.setItem('gRecent', JSON.stringify([item, ...this.recent().filter((r) => r.id !== item.id)].slice(0, 8))); renderGoogleSide(); },
@@ -1385,16 +1392,20 @@ const Google = {
   // read=true: dodatkowo odczyt plików na Dysku (otwieranie i podgląd Twoich Dokumentów Google)
   async getToken(read = false) {
     if (this.hasToken(read)) return this.token;
+    const full = read === 'full' || this.hasScope(this.SC.full);
+    const want = read === 'full' ? this.SC.full : this.SC.read;
     await this.loadGis();
     return new Promise((res, rej) => {
       const tc = google.accounts.oauth2.initTokenClient({
         client_id: this.clientId,
-        scope: 'https://www.googleapis.com/auth/drive.file' + (read || this.scopes.includes('drive.readonly') ? ' https://www.googleapis.com/auth/drive.readonly' : ''),
+        scope: this.SC.file + (read || this.hasScope(this.SC.read) ? ' ' + this.SC.read : '') + (full ? ' ' + this.SC.full : ''),
         include_granted_scopes: true,
         callback: (r) => {
           if (r.error) return rej(new Error('Google: ' + (r.error_description || r.error)));
-          if (read && !google.accounts.oauth2.hasGrantedAllScopes(r, 'https://www.googleapis.com/auth/drive.readonly')) {
-            return rej(new Error('Bez zgody na odczyt Dysku nie można otworzyć tego pliku – zaznacz zgodę w oknie logowania'));
+          if (read && !google.accounts.oauth2.hasGrantedAllScopes(r, want)) {
+            return rej(new Error(read === 'full'
+              ? 'Bez zgody na zapis na Dysku nie można utworzyć pliku w tym folderze – zaznacz zgodę w oknie logowania'
+              : 'Bez zgody na odczyt Dysku nie można otworzyć tego pliku – zaznacz zgodę w oknie logowania'));
           }
           this.token = r.access_token;
           this.scopes = r.scope || '';
@@ -1440,20 +1451,25 @@ const Google = {
     const dir = cwd();
     const r = await ask({
       title: 'Nowy: ' + t.label, label: 'Nazwa', value: t.def, ok: 'Utwórz',
-      checkbox: dir ? { label: `Zapisz skrót w bieżącym folderze („${P().stack.at(-1).name}”)`, checked: localStorage.getItem('gShortcut') !== '0' } : null,
+      checkbox: dir ? { label: `Zapisz w bieżącym folderze („${P().stack.at(-1).name}”)`, checked: localStorage.getItem('gShortcut') !== '0' } : null,
     });
     if (!r) return;
     const name = r.value || t.def;
     if (dir) localStorage.setItem('gShortcut', r.checked ? '1' : '0');
     const win = this.hasToken() ? openGWin('about:blank') : null;
+    const p = P();
     await busy('Tworzenie w Google', async () => {
       try {
-        const meta = { name, mimeType: t.mime, ...(this.folderId ? { parents: [this.folderId] } : {}) };
-        const f = await this.api('https://www.googleapis.com/drive/v3/files?fields=id,name,webViewLink&supportsAllDrives=true', {
+        // Folder na Dysku Google → prawdziwy plik w tym folderze (bez skrótu .html)
+        const driveDir = dir && r.checked ? await this.driveFolderFor(p).catch(() => null) : null;
+        const parent = driveDir || this.folderId || null;
+        const meta = { name, mimeType: t.mime, ...(parent ? { parents: [parent] } : {}) };
+        const f = await this.createIn('https://www.googleapis.com/drive/v3/files?fields=id,name,webViewLink&supportsAllDrives=true', () => ({
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(meta),
-        });
+        }), driveDir);
         this.addRecent({ id: f.id, name: f.name, url: f.webViewLink, type });
-        if (dir && r.checked) await this.saveShortcut(dir, f.name, f.webViewLink, t.suffix);
+        if (driveDir) this.waitForSync(dir, f.name + t.suffix.replace(/\.html$/, ''));
+        else if (dir && r.checked) await this.saveShortcut(dir, f.name, f.webViewLink, t.suffix);
         this.show(f.webViewLink, f.name, win);
       } catch (e) { win?.close(); throw e; }
     });
@@ -1471,20 +1487,26 @@ const Google = {
     const base = e.name.replace(/\.[^.]+$/, '');
     const dir = cwd();
     const r = await ask({ title: 'Otwórz jako ' + t.short, text: `Plik „${e.name}” zostanie przesłany na Dysk Google i przekonwertowany. Oryginał zostanie nietknięty.`,
-      label: 'Nazwa na Dysku', value: base, ok: 'Prześlij i otwórz', checkbox: { label: 'Zapisz skrót obok oryginału', checked: localStorage.getItem('gShortcut') !== '0' } });
+      label: 'Nazwa na Dysku', value: base, ok: 'Prześlij i otwórz', checkbox: { label: 'Zapisz obok oryginału', checked: localStorage.getItem('gShortcut') !== '0' } });
     if (!r) return;
     const win = this.hasToken() ? openGWin('about:blank') : null;
+    const p = P();
     await busy('Przesyłanie na Dysk Google', async () => {
       try {
         const file = await e.handle.getFile();
         const blob = file.type ? file : new Blob([file], { type: this.srcMime[extOf(e.name)] || 'application/octet-stream' });
-        const meta = { name: r.value || base, mimeType: t.mime, ...(this.folderId ? { parents: [this.folderId] } : {}) };
-        const form = new FormData();
-        form.append('metadata', new Blob([JSON.stringify(meta)], { type: 'application/json' }));
-        form.append('file', blob);
-        const f = await this.api('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink&supportsAllDrives=true', { method: 'POST', body: form });
+        const driveDir = r.checked ? await this.driveFolderFor(p).catch(() => null) : null;
+        const parent = driveDir || this.folderId || null;
+        const meta = { name: r.value || base, mimeType: t.mime, ...(parent ? { parents: [parent] } : {}) };
+        const f = await this.createIn('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink&supportsAllDrives=true', () => {
+          const form = new FormData();
+          form.append('metadata', new Blob([JSON.stringify(meta)], { type: 'application/json' }));
+          form.append('file', blob);
+          return { method: 'POST', body: form };
+        }, driveDir);
         this.addRecent({ id: f.id, name: f.name, url: f.webViewLink, type });
-        if (r.checked) await this.saveShortcut(dir, f.name, f.webViewLink, t.suffix);
+        if (driveDir) this.waitForSync(dir, f.name + t.suffix.replace(/\.html$/, ''));
+        else if (r.checked) await this.saveShortcut(dir, f.name, f.webViewLink, t.suffix);
         this.show(f.webViewLink, f.name, win);
       } catch (err) { win?.close(); throw err; }
     });
@@ -1554,6 +1576,60 @@ const Google = {
       win?.close();
       toast(err.message || String(err));
     }
+  },
+
+  // Czy bieżący folder leży na Dysku Google (Chromebook)? Zwraca identyfikator tego folderu na Dysku albo null.
+  folderCache: new Map(),
+  async driveFolderFor(p) {
+    const root = state.roots.find((x) => x.id === p.rootId);
+    if (!root || !cwd(p)) return null;
+    const names = [root.handle.name, ...p.stack.slice(1).map((x) => x.name)];
+    const key = p.rootId + ':' + names.join('/');
+    if (this.folderCache.has(key)) return this.folderCache.get(key);
+    const qs = (v) => v.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    const FOLDER = "mimeType = 'application/vnd.google-apps.folder' and trashed = false";
+    const list = async (q, fields = 'id,name') => (await this.api('https://www.googleapis.com/drive/v3/files?pageSize=200&supportsAllDrives=true&includeItemsFromAllDrives=true&corpora=allDrives' +
+      `&fields=files(${fields})&q=` + encodeURIComponent(q), {}, true)).files || [];
+    // Szczyt ścieżki: „Mój dysk” albo folder o tej nazwie gdziekolwiek na Dysku
+    const tops = /^(root|mój dysk|my drive)$/i.test(names[0]) ? ['root'] : (await list(`name = '${qs(names[0])}' and ${FOLDER}`)).slice(0, 5).map((f) => f.id);
+    const found = [];
+    for (const t of tops) {
+      let id = t;
+      for (const n of names.slice(1)) {
+        const k = await list(`'${id}' in parents and name = '${qs(n)}' and ${FOLDER}`);
+        if (k.length !== 1) { id = null; break; }
+        id = k[0].id;
+      }
+      if (id) found.push(id);
+    }
+    let res = found.length === 1 ? found[0] : null;
+    // Potwierdzenie: zawartość folderu lokalnego musi zgadzać się z zawartością folderu na Dysku
+    if (res) {
+      const strip = (n) => (isHosted(n) ? n.replace(/\.[^.]+$/, '') : n);
+      const remote = new Set((await list(`'${res}' in parents and trashed = false`, 'name')).map((f) => f.name));
+      const local = p.entries.map((e) => strip(e.name));
+      const hit = local.filter((n) => remote.has(n)).length;
+      if (local.length ? hit < Math.ceil(local.length * 0.6) : remote.size > 0) res = null;
+    }
+    this.folderCache.set(key, res);
+    return res;
+  },
+  // Utwórz na Dysku; gdy zakres drive.file nie pozwala pisać w Twoim folderze – poproś o pełny dostęp i spróbuj ponownie
+  async createIn(url, opts, parent) {
+    try { return await this.api(url, opts(), parent ? !!this.hasToken('full') && 'full' : false); }
+    catch (e) {
+      if (!parent || !/permission|insufficient|uprawnie/i.test(e.message)) throw e;
+      return this.api(url, opts(), 'full');
+    }
+  },
+  // Po utworzeniu pliku na Dysku Chromebook pokazuje go w folderze po kilku sekundach
+  async waitForSync(dir, fname) {
+    for (let i = 0; i < 12; i++) {
+      await new Promise((r) => setTimeout(r, 1500));
+      try { await dir.getFileHandle(fname); await reloadDir(dir, [fname]); return true; } catch { /* jeszcze nie ma */ }
+    }
+    await reloadDir(dir);
+    return false;
   },
 
   // Znajdź plik Google na Dysku po nazwie (gdy plik lokalny nie zawiera identyfikatora)

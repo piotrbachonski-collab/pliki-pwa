@@ -29,7 +29,8 @@ Aplikacja w czystym HTML/CSS/JS (bez kompilacji). Działa w Chrome na ChromeOS, 
 - **Tryb szybki** (bez konfiguracji): „Nowy dokument / arkusz / prezentacja / formularz” otwiera nowy plik na zalogowanym koncie Google.
 - **Po połączeniu z Google** (własny identyfikator klienta OAuth, zakres `drive.file`):
   - nadawanie nazwy nowemu plikowi i wybór folderu na Dysku,
-  - zapis **skrótu** (`*.gdoc.html` itp.) w bieżącym lokalnym folderze – dwuklik otwiera dokument,
+  - **w folderze na Dysku Google** nowy dokument powstaje bezpośrednio w tym folderze jako zwykły plik `.gdoc` / `.gsheet` / `.gslides` (aplikacja poprosi wtedy jednorazowo o zgodę na zapis na Dysku),
+  - w folderze poza Dyskiem (np. Pobrane) zapisywany jest **skrót** (`*.gdoc.html` itp.) – dwuklik otwiera dokument,
   - **Pliki Word, Excel i PowerPoint otwierane bezpośrednio w Dokumentach / Arkuszach / Prezentacjach Google – bez konwersji** (tryb zgodności z Office; zmiany zapisują się w tym samym pliku .docx/.xlsx/.pptx na Dysku). Dwuklik lub „Otwórz w Dokumentach Google”; plik spoza Dysku można przesłać jako kopię w oryginalnym formacie. Do wyłączenia w „Połączenie z Google”.
   - **„Otwórz jako Dokument Google”** – konwersja .docx/.odt/.txt/.md → Dokument, .xlsx/.csv → Arkusz, .pptx → Prezentacja,
 - **Otwieranie w aplikacji Dokumenty Google**: w trybie „W aplikacji Dokumenty Google” plik otwiera się zwykłym linkiem, więc ChromeOS może przekazać go do zainstalowanej aplikacji (Ustawienia → Aplikacje → Dokumenty → *Otwieraj obsługiwane linki*). Arkusze i Prezentacje wymagają osobno zainstalowanych aplikacji.
