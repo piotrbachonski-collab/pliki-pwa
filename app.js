@@ -573,7 +573,7 @@ async function loadDir(p = P(), select) {
   }
   const entries = await Promise.all(handles.map(async (h) => {
     const e = { name: h.name, handle: h, isDir: h.kind === 'directory', kind: h.kind === 'directory' ? 'folder' : kindOf(h.name), size: null, mtime: null, type: '' };
-    if (!e.isDir) { try { const f = await h.getFile(); e.size = f.size; e.mtime = f.lastModified; e.type = f.type; } catch { /* plik niedostępny */ } }
+    if (!e.isDir) { try { const f = await h.getFile(); e.file = f; e.size = f.size; e.mtime = f.lastModified; e.type = f.type; } catch { /* plik niedostępny */ } }
     return e;
   }));
   if (seq !== p.seq) return;
@@ -1668,6 +1668,14 @@ function newMenuItems() {
   ];
 }
 
+// Systemowe udostępnianie (ChromeOS: Udostępnianie w pobliżu, Gmail, OneDrive, Dysk…)
+const canShareSel = (sel) => sel.length > 0 && sel.every((e) => !e.isDir && e.file) && !!navigator.canShare?.({ files: sel.map((e) => e.file) });
+async function shareSel(sel) {
+  try {
+    const files = await Promise.all(sel.map((e) => e.handle.getFile()));
+    await navigator.share({ files });
+  } catch (e) { if (e.name !== 'AbortError') toast('Nie udało się udostępnić: ' + e.message); }
+}
 function contextItems() {
   const sel = selected();
   const dualOk = state.dual && !!cwd(other());
@@ -1684,6 +1692,7 @@ function contextItems() {
     ...(one ? pinItems(P().rootId, [...P().stack.slice(1).map((s) => s.name), one.name], [P(), one.name]) : []),
     ...(one && Google.officeTarget(one) ? [{ label: 'Otwórz w ' + Google.officeApp[Google.officeTarget(one)], icon: icon(one.kind, 20), run: () => Google.openOffice(one) }] : []),
     ...(target ? [{ label: (Google.officeTarget(one) ? 'Konwertuj na ' : 'Otwórz jako ') + Google.types[target].short, icon: icon(target === 'document' ? 'gdoc' : target === 'spreadsheet' ? 'gsheet' : 'gslide', 20), run: () => Google.convert(one) }] : []),
+    ...(canShareSel(sel) ? [{ label: 'Udostępnij…', run: () => shareSel(sel) }] : []),
     '-',
     { label: 'Kopiuj', run: actions.copy, kbd: 'Ctrl+C' },
     { label: 'Wytnij', run: actions.cut, kbd: 'Ctrl+X' },
@@ -1814,6 +1823,11 @@ function bindPane(p) {
   //  - w obrębie panelu na folder → przeniesienie
   //  - do drugiego panelu → kopiowanie (z Shift → przeniesienie)
   //  - z innej aplikacji → kopiowanie
+  // Odśwież migawkę pliku tuż przed ewentualnym przeciąganiem (plik mógł się zmienić na dysku)
+  files.addEventListener('pointerdown', (ev) => {
+    const e = byName(ev.target.closest('[data-name]')?.dataset.name, p);
+    if (e && !e.isDir) e.handle.getFile().then((f) => { e.file = f; }).catch(() => {});
+  });
   files.addEventListener('dragstart', (ev) => {
     const item = ev.target.closest('[data-name]');
     if (!item) return;
@@ -1821,6 +1835,14 @@ function bindPane(p) {
     state.drag = { pane: p, names: [...p.sel] };
     ev.dataTransfer.effectAllowed = 'copyMove';
     ev.dataTransfer.setData('text/plain', state.drag.names.join('\n'));
+    // Prawdziwe pliki w przeciąganiu – można je upuścić w innej stronie (OneDrive, Gmail, WhatsApp Web…)
+    const fls = state.drag.names.map((n) => byName(n, p)).filter((e) => e && !e.isDir && e.file);
+    for (const e of fls) { try { ev.dataTransfer.items.add(e.file); } catch { /* */ } }
+    if (fls.length === 1) {
+      const f = fls[0].file, url = URL.createObjectURL(f);
+      ev.dataTransfer.setData('DownloadURL', `${f.type || 'application/octet-stream'}:${f.name}:${url}`);
+      setTimeout(() => URL.revokeObjectURL(url), 120000);
+    }
   });
   files.addEventListener('dragend', () => { state.drag = null; clearDropMarks(); });
   files.addEventListener('dragover', (ev) => {

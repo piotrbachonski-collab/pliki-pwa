@@ -20,7 +20,7 @@ Aplikacja w czystym HTML/CSS/JS (bez kompilacji). Działa w Chrome na ChromeOS, 
 - **Widok dwupanelowy** (Ctrl+D): dwa niezależne foldery obok siebie, kopiowanie (F5) i przenoszenie (F6) między panelami, przeciąganie z panelu do panelu
 - Podgląd: obrazy, PDF, wideo, audio, tekst/kod – z edycją i zapisem plików tekstowych
 - Nowy folder, nowy plik, kopiuj/wytnij/wklej, zmiana nazwy, usuwanie, pobieranie
-- Przeciąganie plików z innych aplikacji i przenoszenie do folderów metodą „przeciągnij i upuść”
+- Przeciąganie plików z innych aplikacji i do innych stron (np. OneDrive, Gmail w przeglądarce), przenoszenie do folderów metodą „przeciągnij i upuść”, „Udostępnij…” w menu pliku
 - Menu kontekstowe (prawy przycisk / długie przytrzymanie w trybie tabletu), jasny i ciemny motyw
 - Działa offline (service worker), instaluje się jako aplikacja
 
