@@ -611,7 +611,13 @@ function visible(p = P()) {
    Renderowanie
    ============================================================ */
 function renderThemeBtn() {
-  $('#themeState').textContent = THEMES[themePref()];
+  const sysDark = matchMedia('(prefers-color-scheme: dark)').matches;
+  const pref = themePref();
+  // W trybie automatycznym pokaż, co zgłasza system/Chrome – łatwiej znaleźć przyczynę „złego” motywu
+  $('#themeState').textContent = pref === 'auto' ? `Auto · ${sysDark ? 'ciemny' : 'jasny'}` : THEMES[pref];
+  $('#themeBtn').title = pref === 'auto'
+    ? `Motyw automatyczny – Chrome zgłasza tryb ${sysDark ? 'ciemny' : 'jasny'}. Kliknij, aby zmienić na jasny lub ciemny.`
+    : 'Motyw: automatyczny (jak w systemie), jasny lub ciemny';
 }
 
 function renderAll() {
@@ -2228,7 +2234,7 @@ async function tryOpen(id, p) {
 }
 
 async function init() {
-  initTheme();
+  initTheme(renderThemeBtn);
   bind();
   await loadRoots();
   if (state.dual) state.preview = false;
@@ -2241,12 +2247,13 @@ async function init() {
   }
   loadOpenTree();
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    const hadWorker = !!navigator.serviceWorker.controller; // pierwsza instalacja to nie „nowa wersja”
     navigator.serviceWorker.register('sw.js').then((reg) => {
       // Nowa wersja aplikacji: zaproponuj odświeżenie
       reg.addEventListener('updatefound', () => {
         const nw = reg.installing;
         nw?.addEventListener('statechange', () => {
-          if (nw.state === 'activated' && navigator.serviceWorker.controller) {
+          if (nw.state === 'activated' && hadWorker) {
             toast('Dostępna jest nowa wersja aplikacji', { label: 'Odśwież', run: () => location.reload() });
           }
         });

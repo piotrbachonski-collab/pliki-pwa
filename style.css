@@ -13,11 +13,11 @@
   --danger: #d93025;
   --radius: 12px;
   --shadow: 0 2px 6px rgba(0,0,0,.15), 0 8px 24px rgba(0,0,0,.12);
-  color-scheme: light;
+  color-scheme: only light; /* „only” – Chrome nie przyciemnia aplikacji na siłę */
   font-family: "Google Sans", Roboto, system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 :root[data-theme="dark"] {
-    color-scheme: dark;
+    color-scheme: only dark;
     --bg: #1f1f1f; --side: #282a2d; --surface: #2d2f31; --hover: rgba(168,199,250,.08);
     --sel: #004a77; --sel-text: #d3e3fd; --text: #e3e3e3; --muted: #9aa0a6;
     --line: #3c4043; --accent: #a8c7fa; --accent-soft: #1d3a5f; --danger: #f28b82;
