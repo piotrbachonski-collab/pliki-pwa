@@ -1069,7 +1069,7 @@ async function googlePreviewData(e) {
 
 function googleHint(d) {
   if (d.pdf) return '';
-  if (d.needAuth) return 'Aby zobaczyć podgląd i otwierać pliki z Dysku, zezwól aplikacji na odczyt Dysku.';
+  if (d.needAuth) return Google.wasGranted() ? 'Sesja Google wygasła – kliknij, aby odświeżyć (bez ponownego wybierania konta).' : 'Aby zobaczyć podgląd i otwierać pliki z Dysku, zezwól aplikacji na odczyt Dysku.';
   if (!d.connected) return 'Połącz aplikację z Google, aby zobaczyć podgląd plików z Dysku.';
   if (d.g.notOnDrive) return `Nie znaleziono „${esc(d.g.base)}” na Twoim Dysku Google.`;
   if (d.error) return esc(d.error);
@@ -1088,7 +1088,7 @@ async function renderGooglePreview(e, seq) {
   pv.innerHTML = `${media}<h3>${esc(e.name)}</h3>
     <dl><dt>Typ</dt><dd>${KIND[e.kind].t}</dd><dt>Zmieniono</dt><dd>${e.mtime ? new Date(e.mtime).toLocaleString('pl-PL') : '—'}</dd></dl>
     <div class="pv-actions">
-      ${d.needAuth ? '<button class="btn primary" data-pv="gauth">Zezwól na odczyt Dysku</button>' : ''}
+      ${d.needAuth ? `<button class="btn primary" data-pv="gauth">${Google.wasGranted() ? 'Pokaż podgląd' : 'Zezwól na odczyt Dysku'}</button>` : ''}
       ${!d.connected ? '<button class="btn primary" data-pv="gsettings">Połącz z Google</button>' : ''}
       <button class="btn ${d.needAuth || !d.connected ? '' : 'primary'}" data-pv="gopen">Otwórz w Google</button>
       <button class="btn" data-pv="window" title="Spacja">Podgląd w oknie</button>
@@ -1409,16 +1409,36 @@ const Google = {
     }));
   },
   // read=true: dodatkowo odczyt plików na Dysku (otwieranie i podgląd Twoich Dokumentów Google)
+  // Token (ważny ok. godziny) przetrwa zamknięcie aplikacji; później wystarczy szybkie, ciche ponowne logowanie
+  save() {
+    localStorage.setItem('gTok', JSON.stringify({ t: this.token, e: this.exp, s: this.scopes }));
+    const all = new Set([...(localStorage.getItem('gGranted') || '').split(' '), ...this.scopes.split(' ')].filter(Boolean));
+    localStorage.setItem('gGranted', [...all].join(' '));
+  },
+  wasGranted() { return (localStorage.getItem('gGranted') || '').split(' ').includes(this.SC.read); },
+  restore() {
+    try {
+      const j = JSON.parse(localStorage.getItem('gTok') || 'null');
+      if (j && j.e > Date.now() + 60000 && this.connected) { this.token = j.t; this.exp = j.e; this.scopes = j.s || ''; }
+    } catch { /* */ }
+  },
   async getToken(read = false) {
     if (this.hasToken(read)) return this.token;
-    const full = read === 'full' || this.hasScope(this.SC.full);
+    const granted = (localStorage.getItem('gGranted') || '').split(' ');
+    const had = (sc) => this.hasScope(sc) || granted.includes(sc);
+    const full = read === 'full' || had(this.SC.full);
     const want = read === 'full' ? this.SC.full : this.SC.read;
+    const scope = this.SC.file + (read || had(this.SC.read) ? ' ' + this.SC.read : '') + (full ? ' ' + this.SC.full : '');
+    // Zgoda już udzielona → bez wybierania konta i bez ekranu zgody (okno tylko mignie i samo się zamknie)
+    const silent = scope.split(' ').every((sc) => granted.includes(sc));
     await this.loadGis();
     return new Promise((res, rej) => {
       const tc = google.accounts.oauth2.initTokenClient({
         client_id: this.clientId,
-        scope: this.SC.file + (read || this.hasScope(this.SC.read) ? ' ' + this.SC.read : '') + (full ? ' ' + this.SC.full : ''),
+        scope,
         include_granted_scopes: true,
+        ...(silent ? { prompt: '' } : {}),
+        ...(localStorage.getItem('gHint') ? { hint: localStorage.getItem('gHint') } : {}),
         callback: (r) => {
           if (r.error) return rej(new Error('Google: ' + (r.error_description || r.error)));
           if (read && !google.accounts.oauth2.hasGrantedAllScopes(r, want)) {
@@ -1429,8 +1449,13 @@ const Google = {
           this.token = r.access_token;
           this.scopes = r.scope || '';
           this.exp = Date.now() + r.expires_in * 1000;
+          this.save();
           googleResolved.clear();
           res(this.token);
+          if (!localStorage.getItem('gHint')) {
+            fetch('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)', { headers: { Authorization: 'Bearer ' + this.token } })
+              .then((x) => x.json()).then((j) => j.user?.emailAddress && localStorage.setItem('gHint', j.user.emailAddress)).catch(() => {});
+          }
         },
         error_callback: (err) => rej(new Error(err.type === 'popup_closed' ? 'Logowanie zostało przerwane' : 'Logowanie Google nie powiodło się (' + (err.type || err.message) + ')')),
       });
@@ -1440,7 +1465,7 @@ const Google = {
   async api(url, opts = {}, read = false, raw = false) {
     const token = await this.getToken(read);
     const r = await fetch(url, { ...opts, headers: { ...(opts.headers || {}), Authorization: 'Bearer ' + token } });
-    if (r.status === 401) { this.token = null; throw new Error('Sesja Google wygasła – spróbuj ponownie'); }
+    if (r.status === 401) { this.token = null; localStorage.removeItem('gTok'); throw new Error('Sesja Google wygasła – spróbuj ponownie'); }
     if (!r.ok) {
       let msg = r.statusText;
       try { msg = (await r.json()).error.message; } catch { /* */ }
@@ -1683,6 +1708,7 @@ const Google = {
   },
 
   disconnect() {
+    ['gTok', 'gGranted', 'gHint'].forEach((k) => localStorage.removeItem(k));
     if (this.token && window.google?.accounts?.oauth2) google.accounts.oauth2.revoke(this.token, () => {});
     this.token = null; this.exp = 0; this.scopes = '';
   },
@@ -2240,6 +2266,7 @@ async function tryOpen(id, p) {
 
 async function init() {
   initTheme(renderThemeBtn);
+  Google.restore();
   bind();
   await loadRoots();
   if (state.dual) state.preview = false;
