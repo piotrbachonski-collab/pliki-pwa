@@ -1330,6 +1330,8 @@ async function hasHosted(dir) {
 }
 const inside = async (a, b) => (await a.isSameEntry(b)) || (await a.resolve(b)) !== null;
 async function sameRoot(a, b) {
+  // Upuszczenie do podfolderu (lub folderu nadrzędnego) – na pewno ten sam dysk
+  try { if ((await inside(a, b)) || (await inside(b, a))) return true; } catch { /* */ }
   for (const r of state.roots) { try { if ((await inside(r.handle, a)) && (await inside(r.handle, b))) return true; } catch { /* */ } }
   return false;
 }
@@ -1340,7 +1342,18 @@ async function moveEntry(h, srcDir, dest, name) {
     throw new Error('pliki Google można przenosić tylko między folderami tego samego Dysku Google');
   }
   if (typeof h.move === 'function') {
-    try { await h.move(dest, name); return; } catch (e) { if (hosted) throw new Error('Dysk Google nie pozwolił przenieść pliku (' + e.message + ')'); }
+    try { await h.move(dest, name); return; } catch (e) { if (hosted && h.kind === 'file') throw new Error('Dysk Google nie pozwolił przenieść pliku (' + e.message + ')'); }
+  }
+  // Folder, którego Chrome nie umie przenieść w całości: utwórz go w miejscu docelowym
+  // i przenieś zawartość element po elemencie (pliki Google zostają tymi samymi dokumentami)
+  if (h.kind === 'directory') {
+    if ((await h.resolve(dest)) !== null || (await h.isSameEntry(dest))) throw new Error('nie można przenieść folderu do jego własnego wnętrza');
+    const nd = await dest.getDirectoryHandle(name, { create: true });
+    const kids = [];
+    for await (const c of h.values()) kids.push(c);
+    for (const c of kids) await moveEntry(c, h, nd, c.name);
+    await srcDir.removeEntry(h.name); // już pusty
+    return;
   }
   // Zapasowo: kopiuj i usuń – nigdy dla plików Google (usunięcie skasowałoby dokument)
   if (hosted) throw new Error('ta przeglądarka nie potrafi przenosić plików Google');
@@ -1917,14 +1930,6 @@ function bindPane(p) {
     state.drag = { pane: p, names: [...p.sel] };
     ev.dataTransfer.effectAllowed = 'copyMove';
     ev.dataTransfer.setData('text/plain', state.drag.names.join('\n'));
-    // Chrome nie przekazuje innym stronom plików z dostępu do folderów (tylko pliki systemowe),
-    // ale pojedynczy plik można upuścić tam, gdzie obsługiwane jest pobieranie przez przeciągnięcie
-    const fls = state.drag.names.map((n) => byName(n, p)).filter((e) => e && !e.isDir && e.file);
-    if (fls.length === 1) {
-      const f = fls[0].file, url = URL.createObjectURL(f);
-      ev.dataTransfer.setData('DownloadURL', `${f.type || 'application/octet-stream'}:${f.name}:${url}`);
-      setTimeout(() => URL.revokeObjectURL(url), 120000);
-    }
   });
   files.addEventListener('dragend', () => { state.drag = null; clearDropMarks(); });
   files.addEventListener('dragover', (ev) => {
