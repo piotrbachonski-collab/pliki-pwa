@@ -20,7 +20,7 @@ Object.entries({
 
 // Pliki Google z Dysku na Chromebooku (.gdoc itd.) oraz skróty tworzone przez aplikację (.gdoc.html)
 const GEXT = { gdoc: 'gdoc', gsheet: 'gsheet', gslides: 'gslide', gform: 'gform', gdraw: 'gdraw', gsite: 'gother', gmap: 'gother', gtable: 'gother', gjam: 'gother', glink: 'gother', gscript: 'gother' };
-export const GSHORT = { '.gdoc.html': 'gdoc', '.gsheet.html': 'gsheet', '.gslides.html': 'gslide', '.gform.html': 'gform' };
+export const GSHORT = { '.gdoc.html': 'gdoc', '.gsheet.html': 'gsheet', '.gslides.html': 'gslide', '.gform.html': 'gform', '.gdraw.html': 'gdraw' };
 
 export const KIND = {
   folder: { c: '#5b8def', t: 'Folder' },

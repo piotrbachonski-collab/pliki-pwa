@@ -26,7 +26,7 @@ Aplikacja w czystym HTML/CSS/JS (bez kompilacji). Działa w Chrome na ChromeOS, 
 
 ### Google
 - Pliki Google z Dysku na Chromebooku (.gdoc, .gsheet, .gslides…) otwierają się dwuklikiem i mają podgląd (gdy Chrome jest zalogowany na to konto Google).
-- **Tryb szybki** (bez konfiguracji): „Nowy dokument / arkusz / prezentacja / formularz” otwiera nowy plik na zalogowanym koncie Google.
+- **Tryb szybki** (bez konfiguracji): „Nowy dokument / arkusz / prezentacja / formularz / rysunek” otwiera nowy plik na zalogowanym koncie Google.
 - **Po połączeniu z Google** (własny identyfikator klienta OAuth, zakres `drive.file`):
   - nadawanie nazwy nowemu plikowi i wybór folderu na Dysku,
   - **w folderze na Dysku Google** nowy dokument powstaje bezpośrednio w tym folderze jako zwykły plik `.gdoc` / `.gsheet` / `.gslides` (aplikacja poprosi wtedy jednorazowo o zgodę na zapis na Dysku),

@@ -1371,6 +1371,7 @@ const Google = {
     spreadsheet: { label: 'Arkusz Google', short: 'Arkusz Google', mime: 'application/vnd.google-apps.spreadsheet', quick: 'https://sheets.new', suffix: '.gsheet.html', def: 'Arkusz bez tytułu' },
     presentation: { label: 'Prezentacja Google', short: 'Prezentację Google', mime: 'application/vnd.google-apps.presentation', quick: 'https://slides.new', suffix: '.gslides.html', def: 'Prezentacja bez tytułu' },
     form: { label: 'Formularz Google', short: 'Formularz Google', mime: 'application/vnd.google-apps.form', quick: 'https://forms.new', suffix: '.gform.html', def: 'Formularz bez tytułu' },
+    drawing: { label: 'Rysunek Google', short: 'Rysunek Google', mime: 'application/vnd.google-apps.drawing', quick: 'https://docs.google.com/drawings/create', suffix: '.gdraw.html', def: 'Rysunek bez tytułu' },
   },
   convertMap: { docx: 'document', doc: 'document', odt: 'document', rtf: 'document', txt: 'document', md: 'document', html: 'document', htm: 'document',
     xlsx: 'spreadsheet', xls: 'spreadsheet', ods: 'spreadsheet', csv: 'spreadsheet', tsv: 'spreadsheet',
@@ -1784,6 +1785,7 @@ function newMenuItems() {
     { label: 'Arkusz Google', icon: gi('gsheet'), run: () => Google.create('spreadsheet') },
     { label: 'Prezentacja Google', icon: gi('gslide'), run: () => Google.create('presentation') },
     { label: 'Formularz Google', icon: gi('gform'), run: () => Google.create('form') },
+    { label: 'Rysunek Google', icon: gi('gdraw'), run: () => Google.create('drawing') },
     '-',
     { label: 'Prześlij pliki…', icon: icon('file', 20), run: actions.upload, disabled: !has },
   ];
